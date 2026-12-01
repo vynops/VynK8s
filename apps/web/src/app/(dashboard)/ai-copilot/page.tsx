@@ -1193,8 +1193,8 @@ export default function AICopilotPage() {
               <span className="font-mono">{error.message || 'Request failed — check server logs.'}</span>
               {(error.message?.includes('API key') || error.message?.includes('401') || error.message?.includes('503')) && (
                 <div className="mt-1 text-surface-400">
-                  Check <code className="font-mono bg-surface-900 px-1 rounded">GROQ_API_KEY</code> in{' '}
-                  <code className="font-mono bg-surface-900 px-1 rounded">.env.local</code> and restart.
+                  Check the key and model in <Link href="/settings" className="text-brand-400 underline">Settings → AI Provider</Link>, then save and retry.
+                  {' '}Saved settings override environment variables; no restart is needed.
                 </div>
               )}
               {error.message?.includes('Rate limit') && (

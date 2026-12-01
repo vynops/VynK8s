@@ -49,7 +49,7 @@ function getPlanModel(): { model: any; provider: string; modelName: string } | n
     ?? (provider === 'anthropic' ? process.env.ANTHROPIC_API_KEY : undefined)
     ?? ''
   const model = resolvePlanModel(cfg, provider, process.env)
-  const baseUrl = cfg.ai_base_url ?? process.env.AI_BASE_URL ?? ''
+  const baseUrl = provider === 'custom' ? (cfg.ai_base_url ?? process.env.AI_BASE_URL ?? '') : ''
 
   if (!apiKey) return null
   if (provider === 'google') return { model: createGoogleGenerativeAI({ apiKey })(model), provider, modelName: model }

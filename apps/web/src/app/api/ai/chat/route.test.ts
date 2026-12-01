@@ -5,17 +5,15 @@ const mocks = vi.hoisted(() => ({
   streamText: vi.fn(),
   fetch: vi.fn(),
   createOpenAI: vi.fn(() => () => ({})),
+  readConfig: vi.fn(),
+  openAIModel: vi.fn(() => ({})),
 }))
 
 vi.mock('fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs')>(),
   existsSync: () => true,
-  readFileSync: () => JSON.stringify({
-    ai_provider: mocks.provider,
-    ai_api_key: 'test-only',
-    ai_model: mocks.provider === 'anthropic' ? 'claude-sonnet-5-5' : 'openai/gpt-oss-120b',
-  }),
 }))
+vi.mock('@/app/api/settings/config/shared', () => ({ readConfig: mocks.readConfig }))
 vi.mock('ai', () => ({
   streamText: mocks.streamText,
   tool: (definition: unknown) => definition,
@@ -38,16 +36,108 @@ import { POST } from './route'
 
 beforeEach(() => {
   mocks.provider = 'anthropic'
+  mocks.readConfig.mockReset().mockImplementation(() => ({
+    ai_provider: mocks.provider,
+    ai_api_key: 'test-only',
+    ai_model: mocks.provider === 'anthropic' ? 'claude-sonnet-5-5' : 'openai/gpt-oss-120b',
+  }))
   mocks.fetch.mockReset().mockImplementation(async () => new Response(JSON.stringify({ summary: ['checked'] })))
   vi.stubGlobal('fetch', mocks.fetch)
   mocks.streamText.mockReset().mockReturnValue({
     toDataStreamResponse: () => new Response(null, { status: 200 }),
   })
-  mocks.createOpenAI.mockClear()
+  mocks.openAIModel.mockClear()
+  mocks.createOpenAI.mockReset().mockReturnValue(mocks.openAIModel)
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
+
+describe('chat provider configuration', () => {
+  const request = () => POST(new Request('http://localhost/api/ai/chat', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [] }),
+  }))
+
+  it('uses the saved Groq key and model over conflicting environment values on every request', async () => {
+    vi.stubEnv('AI_API_KEY', 'old-generic-key')
+    vi.stubEnv('GROQ_API_KEY', 'old-groq-key')
+    vi.stubEnv('AI_MODEL', 'old-generic-model')
+    vi.stubEnv('GROQ_MODEL', 'old-groq-model')
+    for (const suffix of ['first', 'updated']) {
+      mocks.readConfig.mockReturnValue({
+        ai_provider: 'groq', ai_api_key: `saved-key-${suffix}`, ai_model: `saved-model-${suffix}`,
+      })
+      expect((await request()).status).toBe(200)
+      expect(mocks.createOpenAI).toHaveBeenLastCalledWith(expect.objectContaining({
+        apiKey: `saved-key-${suffix}`, baseURL: 'https://api.groq.com/openai/v1',
+      }))
+      expect(mocks.openAIModel).toHaveBeenLastCalledWith(`saved-model-${suffix}`, { parallelToolCalls: false })
+    }
+    expect(mocks.readConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves legacy saved Groq credentials ahead of environment fallbacks', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'groq', groq_api_key: 'legacy-key', groq_model: 'legacy-model' })
+    vi.stubEnv('AI_API_KEY', 'old-environment-key')
+    expect((await request()).status).toBe(200)
+    expect(mocks.createOpenAI).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'legacy-key' }))
+    expect(mocks.openAIModel).toHaveBeenCalledWith('legacy-model', { parallelToolCalls: false })
+  })
+
+  it('uses the selected provider environment key instead of an unrelated Groq key', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'openai', ai_model: 'gpt-4o-mini' })
+    vi.stubEnv('AI_API_KEY', undefined)
+    vi.stubEnv('GROQ_API_KEY', 'unrelated-groq-key')
+    vi.stubEnv('OPENAI_API_KEY', 'openai-environment-key')
+    expect((await request()).status).toBe(200)
+    expect(mocks.createOpenAI).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'openai-environment-key' }))
+  })
+
+  it('does not use a Groq key when the selected provider has no key', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'openai' })
+    vi.stubEnv('AI_API_KEY', undefined)
+    vi.stubEnv('OPENAI_API_KEY', undefined)
+    vi.stubEnv('GROQ_API_KEY', 'unrelated-groq-key')
+    const response = await request()
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('No API key configured for openai') })
+    expect(mocks.streamText).not.toHaveBeenCalled()
+  })
+
+  it('honors an explicitly cleared saved base URL instead of a stale environment URL', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'groq', ai_api_key: 'saved-key', ai_base_url: '' })
+    vi.stubEnv('AI_BASE_URL', 'https://old-provider.example.invalid/v1')
+    expect((await request()).status).toBe(200)
+    expect(mocks.createOpenAI).toHaveBeenCalledWith(expect.objectContaining({
+      baseURL: 'https://api.groq.com/openai/v1',
+    }))
+  })
+
+  it('ignores a stale saved custom base URL when Groq is selected', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'groq', ai_api_key: 'saved-key', ai_base_url: 'https://custom.example.invalid/v1' })
+    expect((await request()).status).toBe(200)
+    expect(mocks.createOpenAI).toHaveBeenCalledWith(expect.objectContaining({
+      baseURL: 'https://api.groq.com/openai/v1',
+    }))
+  })
+
+  it('uses the saved base URL for the custom provider', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'custom', ai_api_key: 'saved-key', ai_model: 'm', ai_base_url: 'https://custom.example.invalid/v1' })
+    expect((await request()).status).toBe(200)
+    expect(mocks.createOpenAI).toHaveBeenCalledWith(expect.objectContaining({
+      baseURL: 'https://custom.example.invalid/v1',
+    }))
+  })
+
+  it('does not resurrect environment credentials when the saved key is explicitly cleared', async () => {
+    mocks.readConfig.mockReturnValue({ ai_provider: 'groq', ai_api_key: '' })
+    vi.stubEnv('GROQ_API_KEY', 'old-environment-key')
+    expect((await request()).status).toBe(503)
+    expect(mocks.streamText).not.toHaveBeenCalled()
+  })
 })
 
 describe('chat generation options', () => {

@@ -5,16 +5,16 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createAnthropicModel } from '@/lib/anthropic'
 import { z } from 'zod'
-import { mkdirSync, existsSync, readFileSync } from 'fs'
+import { mkdirSync, existsSync } from 'fs'
 import { join } from 'path'
 import { auth } from '@/lib/auth'
+import { readConfig } from '@/app/api/settings/config/shared'
 import { createRateLimiter } from '@/lib/rate-limit'
 import { getAIUsageFailure, recordAIUsage } from '@/lib/ai-usage'
 import { INTERNAL_BASE } from '@/lib/internal'
 import { resolveK8sUrl, resolvePromUrl, resolveAlertmanagerUrl, resolveClusterMeta, K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 const DATA_DIR    = join(process.cwd(), 'data')
-const CONFIG_FILE = join(process.cwd(), 'config.runtime.json')
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
 
 // 20 requests per 60 s per user
@@ -75,24 +75,29 @@ async function apiGet(path: string, headers: Headers) {
 }
 
 // ── Provider selection: runtime settings override environment variables ─
-function getModel(used?: { provider: string; model: string }): any {
-  let provider = process.env.AI_PROVIDER ?? 'groq'
-  let apiKey = process.env.AI_API_KEY ?? process.env.GROQ_API_KEY ?? ''
-  let model = process.env.AI_MODEL ?? process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL
-  let baseUrl = process.env.AI_BASE_URL ?? ''
-  try {
-    const cfg = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
-    if (cfg.ai_provider) provider = cfg.ai_provider
-    if (cfg.ai_api_key) apiKey = cfg.ai_api_key
-    if (cfg.ai_model) model = cfg.ai_model
-    if (cfg.ai_base_url) baseUrl = cfg.ai_base_url
-    if (provider === 'groq') {
-      apiKey = cfg.ai_api_key ?? cfg.groq_api_key ?? apiKey
-      model = cfg.ai_model ?? cfg.groq_model ?? model
-    }
-  } catch {}
+function getAIConfig() {
+  const cfg = readConfig()
+  const provider = cfg.ai_provider ?? process.env.AI_PROVIDER ?? 'groq'
+  const providerEnvKey = provider === 'groq' ? process.env.GROQ_API_KEY
+    : provider === 'openai' ? process.env.OPENAI_API_KEY
+    : provider === 'google' ? process.env.GOOGLE_GENERATIVE_AI_API_KEY
+    : provider === 'anthropic' ? process.env.ANTHROPIC_API_KEY
+    : undefined
+  const apiKey = cfg.ai_api_key
+    ?? (provider === 'groq' ? cfg.groq_api_key : undefined)
+    ?? process.env.AI_API_KEY ?? providerEnvKey ?? ''
+  let model = cfg.ai_model
+    ?? (provider === 'groq' ? cfg.groq_model : undefined)
+    ?? process.env.AI_MODEL
+    ?? (provider === 'groq' ? process.env.GROQ_MODEL : undefined)
+    ?? GROQ_DEFAULT_MODEL
+  // Base URL is only editable for 'custom'; a stale value must not redirect other providers' keys.
+  const baseUrl = provider === 'custom' ? (cfg.ai_base_url ?? process.env.AI_BASE_URL ?? '') : ''
   if (provider === 'groq' && RETIRED_GROQ_MODELS.has(model)) model = GROQ_DEFAULT_MODEL
-  if (used) { used.provider = provider; used.model = model }
+  return { provider, apiKey, model, baseUrl }
+}
+
+function getModel({ provider, apiKey, model, baseUrl }: ReturnType<typeof getAIConfig>): any {
   if (provider === 'google') return createGoogleGenerativeAI({ apiKey })(model)
   if (provider === 'anthropic') return createAnthropicModel(apiKey, model)
   // 'strict' mode requests usage stats on streaming responses (stream_options.include_usage).
@@ -949,16 +954,10 @@ export async function POST(req: Request) {
     )
   }
 
-  let configuredProvider = process.env.AI_PROVIDER ?? 'groq'
-  let configuredKey = process.env.AI_API_KEY ?? process.env.GROQ_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? ''
-  try {
-    const cfg = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
-    configuredProvider = cfg.ai_provider ?? configuredProvider
-    configuredKey = cfg.ai_api_key ?? (configuredProvider === 'groq' ? cfg.groq_api_key : configuredKey)
-  } catch {}
-  if (!configuredKey) {
+  const config = getAIConfig()
+  if (!config.apiKey) {
     return new Response(
-      JSON.stringify({ error: `No API key configured for ${configuredProvider}. Configure it in Settings → AI Provider or set the matching environment variable.` }),
+      JSON.stringify({ error: `No API key configured for ${config.provider}. Configure it in Settings → AI Provider or set the matching environment variable.` }),
       { status: 503, headers: { 'Content-Type': 'application/json' } },
     )
   }
@@ -996,7 +995,7 @@ export async function POST(req: Request) {
     ) as typeof tools
 
     const systemPrompt = await buildSystemPrompt()
-    const used = { provider: '', model: '' }
+    const used = { provider: config.provider, model: config.model }
     const startedAt = Date.now()
     let stepStartedAt = startedAt
     let failureRecorded = false
@@ -1013,7 +1012,7 @@ export async function POST(req: Request) {
       })
     }
     const result = streamText({
-      model: getModel(used) as any,
+      model: getModel(config),
       system: systemPrompt,
       messages: trimmedMessages,
       tools: safeTools, maxSteps: 5, maxRetries: 0, maxTokens: 1500,

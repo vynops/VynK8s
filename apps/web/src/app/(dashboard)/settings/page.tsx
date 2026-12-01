@@ -1152,7 +1152,7 @@ function AIProviderTab() {
     <div className="space-y-6 max-w-2xl">
       <div>
         <h2 className="text-sm font-semibold text-white">AI Provider</h2>
-        <p className="text-xs text-surface-500 mt-0.5">API key and model selection for the AI Copilot. Changes take effect immediately.</p>
+        <p className="text-xs text-surface-500 mt-0.5">API key and model selection for the AI Copilot. Save changes to apply them immediately. Testing a connection does not save it.</p>
       </div>
 
       {/* Provider */}

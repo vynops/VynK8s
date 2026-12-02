@@ -552,6 +552,7 @@ VynK8s sends notifications automatically when critical events occur. Notificatio
 - All K8s API calls go through `kubectl proxy` — no cluster credentials are stored in the app
 - `kubectl proxy` should bind to `127.0.0.1` only (not `0.0.0.0`) in production
 - Run VynK8s behind a reverse proxy (nginx/Caddy) with TLS in production
+- The custom server (`npm run dev` / `npm start`) records the connection's socket IP for audit events, including direct local access (`127.0.0.1` or `::1`). By default, loopback peers (`127.0.0.1,::1`, i.e. a local nginx) are trusted to supply `X-Real-IP`, so configure the proxy to overwrite it (`proxy_set_header X-Real-IP $remote_addr;`). For a remote proxy, set `VYNK8S_TRUSTED_PROXIES` to its comma-separated exact connection IP addresses (this replaces the default). Only trusted proxy peers can supply this header; other clients' headers are overwritten with their socket IP. Restart the custom server after changing this setting. Keep the app port inaccessible directly in production; older entries cannot be backfilled, and background-generated entries have no request IP. `dev:next` bypasses this custom-server capture.
 
 ### Content Security
 - No outbound calls except: Groq API, Slack webhook, PagerDuty Events API (all configurable)

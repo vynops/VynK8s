@@ -206,7 +206,7 @@ export async function POST(req: Request) {
     user: (session.user as any)?.email ?? 'unknown',
     action: 'config.update',
     fields: changedFields,
-  })
+  }, req)
 
   return NextResponse.json({ ok: true })
 }

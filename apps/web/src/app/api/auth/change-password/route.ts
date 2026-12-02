@@ -74,7 +74,7 @@ export async function POST(req: Request) {
     }
   }
 
-  appendAuditLog({ ts: new Date().toISOString(), user: session.user.email ?? userId, action: 'user.password_change', detail: 'changed own password' })
+  appendAuditLog({ ts: new Date().toISOString(), user: session.user.email ?? userId, action: 'user.password_change', detail: 'changed own password' }, req)
 
   return Response.json({ ok: true })
 }

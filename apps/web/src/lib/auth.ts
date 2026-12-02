@@ -1,5 +1,6 @@
 import NextAuth from 'next-auth'
 import Credentials from 'next-auth/providers/credentials'
+import { headers } from 'next/headers'
 import bcrypt from 'bcryptjs'
 import { z } from 'zod'
 import { logFailedSignIn, logSignOut, logSuccessfulSignIn } from '@/lib/auth-audit'
@@ -87,28 +88,28 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: 'Email', type: 'email', placeholder: 'you@vynk8s.local' },
         password: { label: 'Password', type: 'password' },
       },
-      authorize: async (credentials) => {
+      authorize: async (credentials, request) => {
         const parsed = credentialsSchema.safeParse(credentials)
         if (!parsed.success) {
-          logFailedSignIn()
+          logFailedSignIn(undefined, request)
           return null
         }
 
         const { email, password } = parsed.data
         const user = readUsers().find((u) => u.email.toLowerCase() === email.toLowerCase())
         if (!user) {
-          logFailedSignIn()
+          logFailedSignIn(undefined, request)
           return null
         }
         if (user.status === 'blocked') {
-          logFailedSignIn({ id: user.id, email: user.email })
+          logFailedSignIn({ id: user.id, email: user.email }, request)
           return null
         }
 
         const hash = getPasswordHash(user.id)
         const valid = hash ? await bcrypt.compare(password, hash) : false
         if (!valid) {
-          logFailedSignIn({ id: user.id, email: user.email })
+          logFailedSignIn({ id: user.id, email: user.email }, request)
           return null
         }
 
@@ -171,16 +172,26 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
   events: {
-    signIn({ user }) {
-      logSuccessfulSignIn({ id: user.id, email: user.email })
+    async signIn({ user }) {
+      try {
+        logSuccessfulSignIn({ id: user.id, email: user.email }, { headers: await headers() })
+      } catch (error) {
+        console.error('[audit-log] Unable to read request headers for sign-in event', error)
+        logSuccessfulSignIn({ id: user.id, email: user.email })
+      }
     },
-    signOut(message) {
+    async signOut(message) {
       const token = 'token' in message ? message.token : null
       const session = 'session' in message ? message.session : null
       const identity = token
         ? { id: token.sub, email: token.email }
         : { id: session?.userId }
-      logSignOut(identity)
+      try {
+        logSignOut(identity, { headers: await headers() })
+      } catch (error) {
+        console.error('[audit-log] Unable to read request headers for sign-out event', error)
+        logSignOut(identity)
+      }
     },
   },
 })

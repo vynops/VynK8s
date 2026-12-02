@@ -10,15 +10,16 @@ beforeEach(() => mocks.appendAuditLog.mockReset())
 describe('authentication audit events', () => {
   it('records successful sign-in and sign-out without credential data', () => {
     const identity = { id: 'user-1', email: 'operator@example.test' }
-    logSuccessfulSignIn(identity)
-    logSignOut(identity)
+    const request = new Request('http://localhost', { headers: { 'x-real-ip': '203.0.113.8' } })
+    logSuccessfulSignIn(identity, request)
+    logSignOut(identity, request)
 
     expect(mocks.appendAuditLog).toHaveBeenNthCalledWith(1, expect.objectContaining({
       user: 'operator@example.test', action: 'auth.login', detail: 'Credentials sign-in',
-    }))
+    }), request)
     expect(mocks.appendAuditLog).toHaveBeenNthCalledWith(2, expect.objectContaining({
       user: 'operator@example.test', action: 'auth.logout', detail: 'Session signed out',
-    }))
+    }), request)
     expect(JSON.stringify(mocks.appendAuditLog.mock.calls)).not.toContain('password')
   })
 
@@ -29,10 +30,10 @@ describe('authentication audit events', () => {
     expect(mocks.appendAuditLog).toHaveBeenCalledTimes(10)
     expect(mocks.appendAuditLog).toHaveBeenCalledWith(expect.objectContaining({
       user: 'operator@example.test', action: 'auth.login_failed', detail: 'Credentials rejected',
-    }))
+    }), undefined)
     expect(mocks.appendAuditLog).toHaveBeenCalledWith(expect.objectContaining({
       user: 'unknown', action: 'auth.login_failed', detail: 'Credentials rejected',
-    }))
+    }), undefined)
   })
 
   it('does not throw when the audit store is unavailable', () => {

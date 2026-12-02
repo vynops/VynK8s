@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { isIP } from 'node:net'
 
 const CONFIG_PATH = path.join(process.cwd(), 'config.runtime.json')
 export const AUDIT_PATH = path.join(process.cwd(), 'audit.log.jsonl')
@@ -76,8 +77,15 @@ function appendRotating(file: string, line: string) {
   fs.appendFileSync(file, line)
 }
 
-export function appendAuditLog(entry: { ts: string; user: string; action: string; fields?: string[]; detail?: string }) {
-  appendRotating(AUDIT_PATH, JSON.stringify(entry) + '\n')
+type AuditRequestContext = { headers: { get(name: string): string | null } }
+
+export function appendAuditLog(
+  entry: { ts: string; user: string; action: string; fields?: string[]; detail?: string },
+  request?: AuditRequestContext,
+) {
+  const forwardedIp = request?.headers.get('x-real-ip')?.trim()
+  const ip = forwardedIp && isIP(forwardedIp) ? forwardedIp : undefined
+  appendRotating(AUDIT_PATH, JSON.stringify(ip ? { ...entry, ip } : entry) + '\n')
 }
 
 export function appendNotifLog(entry: { ts: string; event: string; channels: string[]; summary: string; ok: boolean; incidentId?: string; status?: string; attempts?: { channel: string; attempt: number; ok: boolean; status?: number }[] }) {

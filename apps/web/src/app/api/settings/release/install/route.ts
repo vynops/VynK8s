@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid application process configuration.' }, { status: 503 })
   }
   try {
-    appendAuditLog({ ts: new Date().toISOString(), user, action: 'update-approved', detail: input.data.tag })
+    appendAuditLog({ ts: new Date().toISOString(), user, action: 'update-approved', detail: input.data.tag }, request)
     const status = startJob(process.cwd(), {
       ...input.data, baseCommit: process.env.VYNK8S_BUILD_COMMIT, appId, pid: process.pid, port,
     })

@@ -105,7 +105,7 @@ export async function POST(req: NextRequest) {
     incident.updatedAt = now
     incident.timeline.push({ id: `tl-${incident.id}-${now}-manual-escalation`, ts: now, type: 'escalation', title: slackSent ? `Escalated to L${nextLevel}` : `L${nextLevel} escalation delivery failed`, description: `${levelDesc}: delivery ${slackSent ? 'accepted' : 'failed; level unchanged'}`, actor, metadata: { level: nextLevel, delivered: slackSent } })
     persistStore()
-    appendAuditLog({ ts: now, user: actor, action: slackSent ? 'incident.escalated' : 'incident.escalation.failed', detail: incident.id })
+    appendAuditLog({ ts: now, user: actor, action: slackSent ? 'incident.escalated' : 'incident.escalation.failed', detail: incident.id }, req)
     if (!slackSent) return NextResponse.json({ error: 'Escalation delivery failed', slackSent: false }, { status: 502 })
   }
 

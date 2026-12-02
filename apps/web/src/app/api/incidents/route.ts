@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
 
   manualStore.set(id, doc)
   persistStore()
-  appendAuditLog({ ts: doc.createdAt, user: actor, action: 'incident.created', detail: id })
+  appendAuditLog({ ts: doc.createdAt, user: actor, action: 'incident.created', detail: id }, req)
   await dispatchIncidentNotification(doc)
 
   return NextResponse.json(doc, { status: 201 })

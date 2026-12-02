@@ -9,6 +9,7 @@ type AuditEntry = {
   action?: string
   fields?: string[]
   detail?: string
+  ip?: string
 }
 
 function readEntries(): AuditEntry[] {

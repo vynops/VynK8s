@@ -63,7 +63,7 @@ export async function POST(
       user: (await getSessionUserId()) ?? 'authenticated-user',
       action: 'deployment.rollback',
       detail: `${namespace}/${name} to ${rsName}`,
-    })
+    }, req)
     return NextResponse.json({ ok: true, message: `Rolled back ${namespace}/${name} to RS ${rsName}` })
   } catch (e) {
     return NextResponse.json({ ok: false, error: String(e) }, { status: 500 })

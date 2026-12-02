@@ -115,7 +115,7 @@ export async function POST(req: Request) {
   writeUsers(users)
 
   const session = await auth()
-  appendAuditLog({ ts: new Date().toISOString(), user: (session?.user as any)?.email ?? 'unknown', action: 'user.create', detail: `created user ${newUser.email} (${newUser.role})` })
+  appendAuditLog({ ts: new Date().toISOString(), user: (session?.user as any)?.email ?? 'unknown', action: 'user.create', detail: `created user ${newUser.email} (${newUser.role})` }, req)
 
   return NextResponse.json({ ...newUser, isSuperAdmin: false, isDesignatedSuperAdmin: false }, { status: 201 })
 }
@@ -169,7 +169,7 @@ export async function PATCH(req: Request) {
       user: actor,
       action: status === 'blocked' ? 'user.block' : 'user.unblock',
       detail: `${status === 'blocked' ? 'blocked' : 'unblocked'} user ${u.email}`,
-    })
+    }, req)
     return NextResponse.json({
       ...u,
       isSuperAdmin: isConfiguredSuperAdmin(users, u.id),
@@ -241,7 +241,7 @@ export async function DELETE(req: Request) {
   writePasswords(passwords)
 
   const session = await auth()
-  appendAuditLog({ ts: new Date().toISOString(), user: (session?.user as any)?.email ?? 'unknown', action: 'user.delete', detail: `deleted user ${deletedUser?.email ?? id}` })
+  appendAuditLog({ ts: new Date().toISOString(), user: (session?.user as any)?.email ?? 'unknown', action: 'user.delete', detail: `deleted user ${deletedUser?.email ?? id}` }, req)
 
   return NextResponse.json({ ok: true })
 }

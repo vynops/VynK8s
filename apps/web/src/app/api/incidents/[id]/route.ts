@@ -131,6 +131,6 @@ export async function PATCH(
 
   manualStore.set(id, inc)
   persistStore()
-  if (inc.timeline.length > historyLength) appendAuditLog({ ts: nowIso, user: actor, action: 'incident.updated', fields: Object.keys(body).filter(field => field !== 'actor'), detail: id })
+  if (inc.timeline.length > historyLength) appendAuditLog({ ts: nowIso, user: actor, action: 'incident.updated', fields: Object.keys(body).filter(field => field !== 'actor'), detail: id }, req)
   return NextResponse.json(rehydrate(inc))
 }

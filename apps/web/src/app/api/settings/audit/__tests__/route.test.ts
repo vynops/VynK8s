@@ -22,11 +22,11 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-const entry = (ts: string, user: string, action: string) => JSON.stringify({ ts, user, action, fields: ['role'] })
+const entry = (ts: string, user: string, action: string, ip?: string) => JSON.stringify({ ts, user, action, fields: ['role'], ...(ip ? { ip } : {}) })
 const request = (query = '') => new Request(`http://localhost/api/settings/audit${query}`)
 
 async function readJson(response: Response) {
-  return response.json() as Promise<{ entries: Array<{ ts: string; user: string; action: string }>; total: number; page: number; pageSize: number }>
+  return response.json() as Promise<{ entries: Array<{ ts: string; user: string; action: string; ip?: string }>; total: number; page: number; pageSize: number }>
 }
 
 describe('GET /api/settings/audit', () => {
@@ -53,6 +53,18 @@ describe('GET /api/settings/audit', () => {
       '2026-01-01T00:00:00.000Z',
     ])
     expect(result.total).toBe(3)
+  })
+
+  it('preserves IP addresses and legacy entries without an IP', async () => {
+    fs.writeFileSync(path.join(root, 'audit.log.jsonl'), [
+      entry('2026-01-02T00:00:00.000Z', 'alice', 'user.update', '203.0.113.8'),
+      entry('2026-01-01T00:00:00.000Z', 'bob', 'auth.login'),
+    ].join('\n'))
+
+    const result = await readJson(await get(request()))
+
+    expect(result.entries[0].ip).toBe('203.0.113.8')
+    expect(result.entries[1].ip).toBeUndefined()
   })
 
   it('applies user and action filters to paginated results', async () => {

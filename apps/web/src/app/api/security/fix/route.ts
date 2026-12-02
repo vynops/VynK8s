@@ -255,7 +255,7 @@ export async function POST(req: NextRequest) {
       user:   (session.user as any)?.email ?? 'unknown',
       action: `security.fix.${type}`,
       detail: `ns=${namespace} pod=${podName || '-'} container=${containerName || '-'} → ${result.applied}`,
-    })
+    }, req)
 
     return NextResponse.json({ ok: true, type, ...result })
   } catch (e: any) {

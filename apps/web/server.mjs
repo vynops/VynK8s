@@ -13,6 +13,7 @@ import { WebSocketServer, WebSocket as WS } from 'ws'
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseTrustedProxies, setClientIp } from './src/lib/client-ip.mjs'
 
 const WEB_DIR = dirname(fileURLToPath(import.meta.url))
 for (const setupScript of ['setup-env.mjs', 'ensure-first-admin.mjs']) {
@@ -46,6 +47,7 @@ const dev = process.argv.includes('--dev') || process.env.NODE_ENV === 'developm
 if (!process.env.NODE_ENV) process.env.NODE_ENV = dev ? 'development' : 'production'
 const hostname = process.env.HOST || '0.0.0.0'
 const port = parseInt(process.env.PORT || '4030', 10)
+const trustedProxies = parseTrustedProxies(process.env.VYNK8S_TRUSTED_PROXIES)
 
 // kubectl proxy URL — override with KUBECTL_PROXY_URL env var if needed
 const KUBECTL_PROXY = (process.env.KUBECTL_PROXY_URL || 'http://127.0.0.1:8001')
@@ -63,6 +65,7 @@ const wss = new WebSocketServer({ noServer: true })
 app.prepare().then(() => {
   const server = createServer(async (req, res) => {
     try {
+      setClientIp(req, trustedProxies)
       const parsedUrl = parse(req.url, true)
       await handle(req, res, parsedUrl)
     } catch (err) {

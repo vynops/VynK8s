@@ -154,7 +154,7 @@ export async function POST(req: Request) {
       actor:       'system',
     })
     manualStore.set(inc.id, mutableInc)
-    appendAuditLog({ ts: nowIso, user: 'system', action: 'incident.escalated', detail: `${inc.id}: L${nextLevel}` })
+    appendAuditLog({ ts: nowIso, user: 'system', action: 'incident.escalated', detail: `${inc.id}: L${nextLevel}` }, req)
 
     fired.push({ id: inc.id, level: nextLevel, contact: contact.name })
     } finally {

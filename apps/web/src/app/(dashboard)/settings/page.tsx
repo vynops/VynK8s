@@ -26,14 +26,13 @@ interface ProbeData {
 
 const SECTIONS = [
   { id: 'clusters',      label: 'Clusters',       icon: Layers },
-  { id: 'connections',   label: 'Connections',   icon: Server },
   { id: 'datasources',   label: 'Data Sources',  icon: Database },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'ai-provider',   label: 'AI Provider',   icon: Zap },
   { id: 'users',         label: 'Users',          icon: Users },
   { id: 'oncall',        label: 'On-Call',        icon: Clock },
-  { id: 'audit-log',     label: 'Audit Log',     icon: BookOpen },
   { id: 'profile',       label: 'Profile',       icon: User },
+  { id: 'audit-log',     label: 'Audit Log',     icon: BookOpen },
   { id: 'about',         label: 'About',         icon: Info },
 ] as const
 type SectionId = typeof SECTIONS[number]['id']
@@ -61,7 +60,9 @@ function getStoredTz(): string {
 }
 
 function fmtAgo(iso: string): string {
-  const ms = Date.now() - new Date(iso).getTime()
+  const timestamp = new Date(iso).getTime()
+  if (!Number.isFinite(timestamp)) return 'Unknown time'
+  const ms = Date.now() - timestamp
   if (ms < 60_000)        return `${Math.round(ms / 1000)}s ago`
   if (ms < 3_600_000)     return `${Math.round(ms / 60_000)}m ago`
   if (ms < 86_400_000)    return `${Math.round(ms / 3_600_000)}h ago`
@@ -74,6 +75,7 @@ function fmtAbsDate(iso: string): string {
       timeZone: getStoredTz(),
       day: '2-digit', month: 'short', year: 'numeric',
       hour: '2-digit', minute: '2-digit', second: '2-digit',
+      timeZoneName: 'short',
       hour12: false,
     }).format(new Date(iso))
   } catch { return new Date(iso).toLocaleString() }
@@ -2093,8 +2095,17 @@ function OnCallTab() {
 }
 
 // -- Audit Log tab -------------------------------------------------------
+type AuditEntry = {
+  ts?: string
+  user?: string
+  action?: string
+  fields?: string[]
+  detail?: string
+  ip?: string
+}
+
 function AuditLogTab() {
-  const [entries,      setEntries]      = useState<any[]>([])
+  const [entries,      setEntries]      = useState<AuditEntry[]>([])
   const [total,        setTotal]        = useState(0)
   const [loading,      setLoading]      = useState(true)
   const [error,        setError]        = useState('')
@@ -2146,7 +2157,7 @@ function AuditLogTab() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold text-white">Audit Log</h2>
-          <p className="text-xs text-surface-500 mt-0.5">Records platform activity by actor, action, time, and changed fields or details. Includes the current audit log and its two rotated history files. Access is restricted to administrators.</p>
+          <p className="text-xs text-surface-500 mt-0.5">Records platform activity by actor, action, time, and changed fields or details. IP addresses come from the connection or a configured trusted proxy; older and background-generated entries may show —. Includes the current audit log and its two rotated history files. Access is restricted to administrators.</p>
         </div>
         <div className="flex items-center gap-2">
           <button onClick={exportLog} disabled={exporting}
@@ -2199,26 +2210,27 @@ function AuditLogTab() {
 
       {entries.length > 0 && (
         <div className="rounded-xl border border-surface-800 overflow-hidden">
-          <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+          <div className="max-h-[60vh] overflow-auto">
+          <table className="w-full min-w-[52rem] text-xs">
             <thead className="bg-surface-800">
               <tr>
-                {['When', 'User', 'Action', 'Fields'].map(h => (
-                  <th key={h} className="px-4 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider">{h}</th>
+                {['Time', 'Action', 'Detail', 'Actor', 'IP address'].map(h => (
+                  <th key={h} className="sticky top-0 z-10 bg-surface-800 px-4 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-surface-800 bg-surface-900">
               {entries.map((e, i) => (
                 <tr key={i} className="hover:bg-surface-800/30 transition-colors">
-                  <td className="px-4 py-2.5 font-mono text-surface-400 whitespace-nowrap" title={fmtAbsDate(e.ts)}>{fmtAgo(e.ts)}</td>
-                  <td className="px-4 py-2.5 text-surface-300">{e.user}</td>
+                  <td className="px-4 py-2.5 font-mono text-surface-400 whitespace-nowrap" title={e.ts ? fmtAgo(e.ts) : 'Unknown time'}>{e.ts ? fmtAbsDate(e.ts) : 'Unknown time'}</td>
                   <td className="px-4 py-2.5">
-                    <span className="text-2xs font-mono bg-brand-500/10 text-brand-400 px-1.5 py-0.5 rounded">{e.action}</span>
+                    <span className="text-2xs font-mono bg-brand-500/10 text-brand-400 px-1.5 py-0.5 rounded">{e.action ?? '—'}</span>
                   </td>
-                  <td className="px-4 py-2.5 text-surface-500 font-mono text-2xs">
-                    {(e.fields ?? []).join(', ') || e.detail || 'No details'}
+                  <td className="max-w-2xl break-words whitespace-pre-wrap px-4 py-2.5 text-surface-500 font-mono text-2xs">
+                    {[e.detail, e.fields?.length ? `Fields: ${e.fields.join(', ')}` : undefined].filter(Boolean).join(' · ') || 'No details'}
                   </td>
+                  <td className="px-4 py-2.5 text-surface-300">{e.user ?? '—'}</td>
+                  <td className="px-4 py-2.5 font-mono text-surface-400 whitespace-nowrap">{e.ip ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -3094,9 +3106,9 @@ function SettingsInner() {
     const requested = searchParams.get('tab')
     if (requested === 'integrations') return 'datasources'
     if (requested === 'access') return 'users'
-    return SECTIONS.find(item => item.id === requested)?.id ?? 'connections'
+    if (requested === 'connections') return 'clusters'
+    return SECTIONS.find(item => item.id === requested)?.id ?? 'clusters'
   })
-  const [search,  setSearch]  = useState('')
   const { data: session, status: sessionStatus } = useSession()
   const role = ((session?.user as any)?.role ?? 'viewer') as Role
   const router = useRouter()
@@ -3104,7 +3116,7 @@ function SettingsInner() {
 
   useEffect(() => {
     if (sessionStatus === 'authenticated' && role !== 'admin' && section === 'audit-log') {
-      setSection('connections')
+      setSection('clusters')
     }
   }, [role, section, sessionStatus])
 
@@ -3114,10 +3126,6 @@ function SettingsInner() {
     }
     setSection(next)
   }
-
-  const filteredSections = availableSections.filter(s =>
-    !search || s.label.toLowerCase().includes(search.toLowerCase())
-  )
 
   return (
     <RoleCtx.Provider value={role}>
@@ -3145,53 +3153,34 @@ function SettingsInner() {
           )}
         </div>
 
-        {/* Mobile section picker */}
-        <div className="md:hidden px-4 py-2 border-b border-surface-800 flex-shrink-0">
-          <select
-            value={section}
-            onChange={e => switchSection(e.target.value as SectionId)}
-            className="w-full bg-surface-800 border border-surface-700 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-brand-500">
+        <div className="px-3 md:px-6 pt-3 flex-shrink-0">
+          <div role="tablist" className="flex gap-1 bg-surface-900 border border-surface-800 rounded-2xl p-1 overflow-x-auto">
             {availableSections.map(s => (
-              <option key={s.id} value={s.id}>{s.label}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-1 min-h-0">
-          {/* Sidebar - hidden on mobile */}
-          <div className="hidden md:flex md:flex-col w-52 flex-shrink-0 border-r border-surface-800 p-3 space-y-0.5 overflow-y-auto">
-            <div className="mb-2 relative">
-              <input type="text" placeholder="Search sections..." value={search}
-                onChange={e => setSearch(e.target.value)}
-                className="w-full bg-surface-800 border border-surface-700 focus:border-brand-500 rounded-lg px-3 py-1.5 text-xs text-white outline-none transition-all pr-6" />
-              {search && (
-                <button onClick={() => setSearch('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-surface-500 hover:text-surface-300">
-                  <XCircle className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            {filteredSections.map(s => (
-              <button key={s.id} onClick={() => switchSection(s.id)}
-                className={cn('w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-all group',
-                  section === s.id ? 'bg-brand-500/10 text-brand-400' : 'text-surface-400 hover:bg-surface-800 hover:text-surface-300')}>
-                <span className="flex items-center gap-2.5">
-                  <s.icon className="w-3.5 h-3.5" />
-                  {s.label}
-                </span>
-                <ChevronRight className={cn('w-3 h-3 transition-transform',
-                  section === s.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-50')} />
+              <button key={s.id} role="tab" aria-selected={section === s.id} title={s.label}
+                onClick={() => switchSection(s.id)}
+                className={cn('flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-colors flex-shrink-0 border',
+                  section === s.id
+                    ? 'bg-brand-500/20 text-brand-400 border-brand-500/30'
+                    : 'text-surface-400 hover:text-surface-200 border-transparent')}>
+                <s.icon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{s.label}</span>
               </button>
             ))}
           </div>
+        </div>
 
+        <div className="flex flex-1 min-h-0">
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-3 md:p-6">
             <AnimatePresence mode="wait">
               <motion.div key={section} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
-                {section === 'connections'   && <ConnectionsTab />}
-                {section === 'clusters'       && <ClustersTab />}
+                {section === 'clusters' && (
+                  <div className="space-y-8">
+                    <ClustersTab />
+                    <div className="border-t border-surface-800 pt-6"><ConnectionsTab /></div>
+                  </div>
+                )}
                 {section === 'datasources'   && <DataSourcesTab />}
                 {section === 'notifications' && <NotificationsTab />}
                 {section === 'ai-provider'   && <AIProviderTab />}

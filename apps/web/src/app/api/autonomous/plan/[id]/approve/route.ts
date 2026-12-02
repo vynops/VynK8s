@@ -265,7 +265,7 @@ export async function POST(
     user:   approvedBy,
     action: `autonomous.plan.${finalStatus}`,
     detail: `Plan ${id} for ${plan.incidentId}: ${plan.steps.length} steps, ${results.filter(r => r.ok).length} passed`,
-  })
+  }, req)
 
   // Notify Slack
   await slackPlanResult({ ...plan, status: finalStatus, results }, results)

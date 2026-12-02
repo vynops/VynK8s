@@ -5,7 +5,7 @@ import { appendAuditLog } from '@/app/api/settings/config/shared'
 
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ namespace: string; name: string }> },
 ) {
   const K8S  = await resolveK8sUrl()
@@ -41,7 +41,7 @@ export async function POST(
       user: (await getSessionUserId()) ?? 'authenticated-user',
       action: 'deployment.restart',
       detail: `${namespace}/${name}`,
-    })
+    }, req)
     return NextResponse.json({ ok: true, message: `Rollout restart triggered for ${name}` })
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 502 })

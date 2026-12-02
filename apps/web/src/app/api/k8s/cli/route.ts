@@ -119,7 +119,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       if (!items.length) output = 'No resources found.'
     }
 
-    appendAuditLog({ ts: new Date().toISOString(), user: (await getSessionUserId()) ?? 'authenticated-user', action: 'kubernetes.cli.read', detail: `${cluster.name}: ${commandId}${namespace ? ` -n ${namespace}` : ''}` })
+    appendAuditLog({ ts: new Date().toISOString(), user: (await getSessionUserId()) ?? 'authenticated-user', action: 'kubernetes.cli.read', detail: `${cluster.name}: ${commandId}${namespace ? ` -n ${namespace}` : ''}` }, req)
     return NextResponse.json({ output, cluster: cluster.name, commandId, namespace: namespace || null })
   } catch (error) {
     const message = error instanceof Error && error.name === 'TimeoutError' ? 'Kubernetes API request timed out' : 'Could not reach the Kubernetes API'

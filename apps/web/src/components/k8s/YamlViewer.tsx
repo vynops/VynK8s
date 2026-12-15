@@ -62,11 +62,16 @@ export function YamlViewer({ kind, namespace, name, onClose }: YamlViewerProps) 
       return
     }
     const params = new URLSearchParams({ kind, namespace, name })
-    const r = await fetch(`/api/k8s/yaml?${params}`, { method: 'PATCH', body: editContent, headers: { 'Content-Type': 'application/json', ...getClusterHeaders() } })
-    const j = await r.json()
-    setSaveResult(j.ok ? 'ok' : 'error')
-    if (j.ok) { setYaml(editContent); setEditing(false) }
-    setSaving(false)
+    try {
+      const r = await fetch(`/api/k8s/yaml?${params}`, { method: 'PATCH', body: editContent, headers: { 'Content-Type': 'application/json', ...getClusterHeaders() } })
+      const j = await r.json()
+      setSaveResult(j.ok ? 'ok' : 'error')
+      if (j.ok) { setYaml(editContent); setEditing(false) }
+    } catch {
+      setSaveResult('error')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const handleCopy = () => {

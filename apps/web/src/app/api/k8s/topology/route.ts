@@ -1,5 +1,5 @@
-﻿import { NextResponse } from 'next/server'
-import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { NextResponse } from 'next/server'
+import { resolveK8sUrl, resolvePromUrl, resolveJaegerUrl, K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 
 const SYSTEM_NS = new Set([
@@ -22,6 +22,18 @@ async function promQuery(q: string): Promise<any[]> {
     const j = await r.json()
     return j.data?.result ?? []
   } catch { return [] }
+}
+
+/** Observed service-to-service calls from Jaeger's dependency graph (last hour). */
+async function jaegerDependencies(): Promise<{ available: boolean; deps: { parent: string; child: string; callCount: number }[] }> {
+  try {
+    const JAEGER = await resolveJaegerUrl()
+    if (!JAEGER) return { available: false, deps: [] }
+    const r = await fetch(`${JAEGER}/api/dependencies?endTs=${Date.now()}&lookback=3600000`, { signal: AbortSignal.timeout(4000) })
+    if (!r.ok) return { available: false, deps: [] }
+    const j = await r.json()
+    return { available: true, deps: Array.isArray(j.data) ? j.data : [] }
+  } catch { return { available: false, deps: [] } }
 }
 
 /** Hierarchical layout: namespace bands, type tiers within each band */
@@ -55,18 +67,21 @@ function layoutNodes(nodes: any[]) {
 
 export async function GET() {
   const [
-    svcData, deployData, stsData, podData,
+    svcData, deployData, stsData, podData, ingressData,
     readyMetrics, restartMetrics, netTxMetrics, netRxMetrics, cpuMetrics,
+    jaeger,
   ] = await Promise.all([
     k8sGet('/api/v1/services'),
     k8sGet('/apis/apps/v1/deployments'),
     k8sGet('/apis/apps/v1/statefulsets'),
     k8sGet('/api/v1/pods'),
+    k8sGet('/apis/networking.k8s.io/v1/ingresses'),
     promQuery('kube_deployment_status_replicas_ready / kube_deployment_spec_replicas'),
     promQuery('sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[24h]))'),
     promQuery('sum by (namespace, pod) (rate(container_network_transmit_bytes_total[5m]))'),
     promQuery('sum by (namespace, pod) (rate(container_network_receive_bytes_total[5m]))'),
     promQuery('sum by (namespace, pod) (rate(container_cpu_usage_seconds_total[5m]))'),
+    jaegerDependencies(),
   ])
 
   // ── Health map: ns/name → health ─────────────────────────────────────────
@@ -159,7 +174,7 @@ export async function GET() {
       ?? (podCount > 0 && readyPods < podCount ? 'degraded' : 'healthy')
 
     nodes.push({
-      id, label: name, type, status: health, namespace: ns,
+      id, label: name, type, status: health, namespace: ns, resource: 'Service',
       podCount, readyPods,
       txKbps:      Math.round(txBps / 1024 * 10) / 10,
       rxKbps:      Math.round(rxBps / 1024 * 10) / 10,
@@ -169,47 +184,73 @@ export async function GET() {
     })
   }
 
+  // ── Ingress resources: declared edges from the cluster's own routing rules ──
+  const edges: any[] = []
+  let eId = 1
+  const serviceIds = new Set(nodes.map(n => n.id))
+  let ingressEdges = 0
+
+  for (const ing of (ingressData.items ?? []) as any[]) {
+    const ns: string = ing.metadata?.namespace
+    if (!ns || SYSTEM_NS.has(ns)) continue
+    const name: string = ing.metadata.name
+    const id = `${ns}--ingress:${name}`
+
+    // backend service -> "host/path" routes that reach it
+    const routes = new Map<string, string[]>()
+    const addRoute = (svc: string | undefined, route: string) => {
+      if (!svc) return
+      routes.set(svc, [...(routes.get(svc) ?? []), route])
+    }
+    addRoute(ing.spec?.defaultBackend?.service?.name, 'default backend')
+    for (const rule of (ing.spec?.rules ?? []) as any[])
+      for (const p of (rule.http?.paths ?? []) as any[])
+        addRoute(p.backend?.service?.name, `${rule.host ?? '*'}${p.path ?? '/'}`)
+
+    const missing = [...routes.keys()].filter(svc => !serviceIds.has(`${ns}--${svc}`))
+    nodes.push({
+      id, label: name, type: 'gateway', resource: 'Ingress',
+      status: missing.length > 0 ? 'degraded' : 'healthy',
+      namespace: ns, podCount: 0, readyPods: 0,
+      txKbps: 0, rxKbps: 0, restarts24h: 0, cpuCores: 0,
+      hosts: ((ing.spec?.rules ?? []) as any[]).map(r => r.host).filter(Boolean),
+      note: missing.length > 0 ? `Backend service not found: ${missing.join(', ')}` : undefined,
+      x: 0, y: 0,
+    })
+
+    for (const [svc, rs] of routes) {
+      const target = `${ns}--${svc}`
+      if (!serviceIds.has(target)) continue
+      edges.push({
+        id: `e${eId++}`, source: id, target, protocol: 'HTTP',
+        kind: 'ingress', confidence: 'declared', detail: rs.join(', '),
+      })
+      ingressEdges++
+    }
+  }
+
   // ── Layout ────────────────────────────────────────────────────────────────
   layoutNodes(nodes)
 
-  // ── Build edges (inferred from type hierarchy + namespace co-location) ────
-  const edges: any[] = []
-  let eId = 1
-
-  const byNs: Record<string, { gws: any[]; svcs: any[]; dbs: any[]; queues: any[] }> = {}
+  // ── Trace edges: calls actually observed by Jaeger (matched by exact Service name) ──
+  const byServiceName = new Map<string, any[]>()
   for (const n of nodes) {
-    const g = (byNs[n.namespace] ??= { gws: [], svcs: [], dbs: [], queues: [] })
-    if (n.type === 'gateway')  g.gws.push(n)
-    else if (n.type === 'database') g.dbs.push(n)
-    else if (n.type === 'queue')    g.queues.push(n)
-    else                            g.svcs.push(n)
+    if (n.resource !== 'Service') continue
+    byServiceName.set(n.label.toLowerCase(), [...(byServiceName.get(n.label.toLowerCase()) ?? []), n])
   }
-
-  // Derive error rate from actual pod readiness (not magic numbers)
-  function podErrRate(n: any): number {
-    if (!n.podCount) return 0
-    return Math.round((1 - n.readyPods / n.podCount) * 100)
+  const resolveService = (traceName: string) => {
+    const c = byServiceName.get(String(traceName).toLowerCase())
+    return c?.length === 1 ? c[0] : null // ambiguous names (same Service in two namespaces) are skipped
   }
-
-  for (const { gws, svcs: sv, dbs, queues } of Object.values(byNs)) {
-    for (const gw of gws) for (const s of sv)
-      edges.push({
-        id: `e${eId++}`, source: gw.id, target: s.id, protocol: 'HTTP',
-        txKbps:    Math.round((gw.txKbps + s.rxKbps) / 2 * 10) / 10,
-        errorRate: podErrRate(s),
-      })
-    for (const s of sv) for (const db of dbs)
-      edges.push({
-        id: `e${eId++}`, source: s.id, target: db.id, protocol: 'TCP',
-        txKbps:    Math.round((s.txKbps + db.rxKbps) / 2 * 10) / 10,
-        errorRate: podErrRate(db),
-      })
-    for (const s of sv) for (const q of queues)
-      edges.push({
-        id: `e${eId++}`, source: s.id, target: q.id, protocol: 'AMQP',
-        txKbps:    Math.round((s.txKbps + q.rxKbps) / 2 * 10) / 10,
-        errorRate: podErrRate(q),
-      })
+  let traceEdges = 0
+  for (const dep of jaeger.deps) {
+    const src = resolveService(dep.parent); const tgt = resolveService(dep.child)
+    if (!src || !tgt || src.id === tgt.id) continue
+    edges.push({
+      id: `e${eId++}`, source: src.id, target: tgt.id, protocol: 'traced',
+      kind: 'trace', confidence: 'observed', callCount: dep.callCount,
+    })
+    traceEdges++
   }
 
   // ── Summary ───────────────────────────────────────────────────────────────
@@ -223,5 +264,12 @@ export async function GET() {
   return NextResponse.json({
     topology: { nodes, edges, updatedAt: new Date().toISOString() },
     summary:  { healthy, degraded, critical, totalTxKbps, totalRxKbps, namespaces },
+    // Edges are only ever declared (Ingress rules) or observed (Jaeger traces); none are inferred.
+    edgeSources: {
+      ingress: ingressEdges, trace: traceEdges,
+      jaegerAvailable: jaeger.available,
+      tracedDependencies: jaeger.deps.length,
+      unmatchedDependencies: jaeger.deps.length - traceEdges,
+    },
   })
 }

@@ -13,8 +13,9 @@ export async function PATCH(
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
   const { node } = await params
 
-  const body = await req.json()
-  const taints: { key: string; value?: string; effect: string }[] = body.taints ?? []
+  const body = await req.json().catch(() => null)
+  if (!body || !Array.isArray(body.taints)) return NextResponse.json({ error: 'taints array required' }, { status: 400 })
+  const taints: { key: string; value?: string; effect: string }[] = body.taints
 
   try {
     const res = await fetch(`${K8S}/api/v1/nodes/${encodeURIComponent(node)}`, {

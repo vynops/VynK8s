@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
 import { assertOperator } from '@/lib/rbac'
 import { resolveK8sUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
 
 const INTERNAL_SECRET = process.env.CRON_SECRET ?? ''
 
@@ -257,6 +258,14 @@ async function forceDeleteTerminating({ namespace }: Opts): Promise<Step[]> {
 async function scaleDeployment({ namespace, target, params }: Opts): Promise<Step[]> {
   const steps: Step[] = []
   const replicas = Math.max(1, Math.min(20, parseInt(params.replicas ?? '2')))
+  const namespacePolicy = checkNamespaceMutation(namespace)
+  if (!namespacePolicy.ok) {
+    return [{ name: 'Safety policy', status: 'error', output: namespacePolicy.error }]
+  }
+  const scalePolicy = checkReplicaScale(namespace, replicas)
+  if (!scalePolicy.ok) {
+    return [{ name: 'Safety policy', status: 'error', output: scalePolicy.error }]
+  }
 
   const dep = await k8sGet(`/apis/apps/v1/namespaces/${namespace}/deployments/${target}`)
   const current = dep.spec?.replicas ?? 1

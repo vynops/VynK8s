@@ -10,7 +10,7 @@ export async function POST(req: Request) {
     name, provisioner, reclaimPolicy = 'Delete',
     volumeBindingMode = 'Immediate', allowVolumeExpansion = true,
     parameters = '', isDefault = false,
-  } = await req.json()
+  } = await req.json().catch(() => ({}))
 
   if (!name?.trim() || !provisioner?.trim()) {
     return NextResponse.json({ error: 'name and provisioner are required' }, { status: 400 })

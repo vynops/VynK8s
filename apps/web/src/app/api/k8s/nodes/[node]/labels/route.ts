@@ -13,8 +13,9 @@ export async function PATCH(
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
   const { node } = await params
 
-  const body = await req.json()
-  const labels: Record<string, string | null> = body.labels ?? {}
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body.labels !== 'object' || body.labels === null) return NextResponse.json({ error: 'labels object required' }, { status: 400 })
+  const labels: Record<string, string | null> = body.labels
 
   try {
     const res = await fetch(`${K8S}/api/v1/nodes/${encodeURIComponent(node)}`, {

@@ -10,7 +10,6 @@ export interface RuntimeConfig {
   slack_webhook_url?: string
   teams_webhook_url?: string
   alertmanager_url?: string
-  pagerduty_routing_key?: string
   alert_email?: string
   alert_webhook_url?: string
   groq_api_key?: string

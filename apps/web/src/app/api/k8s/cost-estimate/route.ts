@@ -1,11 +1,12 @@
 ﻿import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { readConfig } from '@/app/api/settings/config/shared'
 
 const SKIP_NS = new Set(['kube-system', 'kube-public', 'kube-node-lease'])
 
 async function k8sGet(path: string) {
-  const K8S  = await resolveK8sUrl()
   try {
+    const K8S  = await resolveK8sUrl()
     const r = await fetch(`${K8S}${path}`, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 } })
     return r.ok ? r.json() : { items: [] }
   } catch { return { items: [] } }
@@ -28,19 +29,25 @@ function parseMemMiB(s?: string): number {
   return Math.round(parseInt(s) / (1024 * 1024))
 }
 
-// Default cloud cost rates (USD/hr)
-const CPU_COST_PER_CORE_HR  = 0.048
-const MEM_COST_PER_GIB_HR   = 0.006
-
 export async function GET() {
   const K8S  = await resolveK8sUrl()
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
-  const [podsData, deploysData, stsData] = await Promise.all([
+  const cfg = readConfig()
+  const CPU_COST_PER_CORE_HR = cfg.finops_cpu_per_core_hr ?? 0.048
+  const MEM_COST_PER_GIB_HR  = cfg.finops_mem_per_gib_hr  ?? 0.006
+
+  const [podsData, rsData] = await Promise.all([
     k8sGet('/api/v1/pods?limit=1000'),
-    k8sGet('/apis/apps/v1/deployments'),
-    k8sGet('/apis/apps/v1/statefulsets'),
+    k8sGet('/apis/apps/v1/replicasets'),
   ])
+
+  // ReplicaSet "ns/name" → owning Deployment name, from ownerReferences
+  const rsToDeployment: Record<string, string> = {}
+  for (const rs of (rsData.items ?? []) as any[]) {
+    const dep = (rs.metadata?.ownerReferences ?? []).find((o: any) => o.kind === 'Deployment')
+    if (dep) rsToDeployment[`${rs.metadata?.namespace}/${rs.metadata?.name}`] = dep.name
+  }
 
   const pods: any[] = (podsData.items ?? []).filter((p: any) =>
     !SKIP_NS.has(p.metadata?.namespace ?? '') && p.status?.phase !== 'Succeeded'
@@ -62,10 +69,10 @@ export async function GET() {
       workloadKind = directOwner.kind
       workloadName = directOwner.name
     } else if (rsOwner) {
-      // Find the Deployment that owns this ReplicaSet
-      const depName = rsOwner.name.replace(/-[a-z0-9]+$/, '')
-      workloadKind = 'Deployment'
-      workloadName = depName
+      // Standalone ReplicaSets (no Deployment owner) stay under their own name
+      const depName = rsToDeployment[`${ns}/${rsOwner.name}`]
+      workloadKind = depName ? 'Deployment' : 'ReplicaSet'
+      workloadName = depName ?? rsOwner.name
     }
 
     const key = `${ns}/${workloadKind}/${workloadName}`

@@ -3,14 +3,15 @@ import { resolvePromUrl, K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 type Row = { name: string; value: number; unit: string; meta?: Record<string, string> }
 
+const esc = (v: string) => v.replace(/[\\"\n]/g, c => (c === '\n' ? '\\n' : `\\${c}`))
+
 async function promInstantAt(q: string, time: number): Promise<{ metric: Record<string, string>; value: number }[]> {
-  const PROM = await resolvePromUrl()
   try {
+    const PROM = await resolvePromUrl()
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), K8S_TIMEOUT_MS)
     const url = `${PROM}/api/v1/query?query=${encodeURIComponent(q)}&time=${time}`
-    const r   = await fetch(url, { signal: ctrl.signal })
-    clearTimeout(timer)
+    const r   = await fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer))
     const j   = await r.json()
     return (j.data?.result ?? []).map((item: any) => ({
       metric: item.metric ?? {},
@@ -31,14 +32,14 @@ async function level1(metric: string, time: number): Promise<Row[]> {
     if (pods.length > 0) {
       rows = pods.map(r => ({
         name: `${r.metric.namespace ?? ''}/${r.metric.pod ?? ''}`,
-        value: r.value, unit: '%',
+        value: r.value, unit: '% of 1 core',
         meta: { pod: r.metric.pod ?? '', namespace: r.metric.namespace ?? '' },
       }))
     } else {
       const ns = await promInstantAt(
         'topk(10, sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m])) * 100)', time)
       if (ns.length > 0) {
-        rows = ns.map(r => ({ name: r.metric.namespace ?? 'unknown', value: r.value, unit: '%', meta: { namespace: r.metric.namespace ?? '' } }))
+        rows = ns.map(r => ({ name: r.metric.namespace ?? 'unknown', value: r.value, unit: '% of 1 core', meta: { namespace: r.metric.namespace ?? '' } }))
       } else {
         const nodes = await promInstantAt(
           'topk(10, sum by (node) (rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum by (node) (rate(node_cpu_seconds_total[5m])) * 100)', time)
@@ -133,8 +134,10 @@ async function level1(metric: string, time: number): Promise<Row[]> {
 }
 
 // ── Level 2: sub-breakdown for a specific row ─────────────────────────────────
-async function level2(metric: string, time: number, sub: string, namespace: string): Promise<Row[]> {
+async function level2(metric: string, time: number, subRaw: string, namespaceRaw: string): Promise<Row[]> {
   let rows: Row[] = []
+  const sub = esc(subRaw)
+  const namespace = esc(namespaceRaw)
 
   if (metric === 'cpu') {
     // Containers within the pod
@@ -142,12 +145,12 @@ async function level2(metric: string, time: number, sub: string, namespace: stri
       `sum by (container) (rate(container_cpu_usage_seconds_total{pod="${sub}",namespace="${namespace}",container!=""}[5m])) * 100`,
       time,
     )
-    rows = res.map(r => ({ name: r.metric.container ?? 'unknown', value: r.value, unit: '%' }))
+    rows = res.map(r => ({ name: r.metric.container ?? 'unknown', value: r.value, unit: '% of 1 core' }))
     // If no pod match, try namespace → pods in namespace
     if (rows.length === 0) {
       const ns = await promInstantAt(
         `topk(10, sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="${sub}",container!=""}[5m])) * 100)`, time)
-      rows = ns.map(r => ({ name: r.metric.pod ?? 'unknown', value: r.value, unit: '%' }))
+      rows = ns.map(r => ({ name: r.metric.pod ?? 'unknown', value: r.value, unit: '% of 1 core' }))
     }
   }
 

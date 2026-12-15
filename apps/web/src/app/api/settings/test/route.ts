@@ -36,7 +36,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Rate limit: max 10 tests per minute' }, { status: 429 })
   }
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 })
   const { action } = body as { action: string }
 
   // ── Slack ─────────────────────────────────────────────────
@@ -241,53 +242,6 @@ export async function POST(req: Request) {
       latencyMs: 0,
       message: `SMTP reachable · ${smtpHost}:${smtpPort} · ${banner.text.slice(0, 60)}`,
     })
-  }
-
-  // ── PagerDuty ─────────────────────────────────────────────
-  if (action === 'pagerduty') {
-    const routingKey: string = body.routingKey ?? ''
-    if (!routingKey || routingKey.startsWith('****')) {
-      return NextResponse.json({ ok: false, error: 'Enter the routing key first (not masked)' })
-    }
-    if (routingKey.length !== 32) {
-      return NextResponse.json({ ok: false, error: `Routing key should be 32 chars (got ${routingKey.length})` })
-    }
-    const dedupKey = `vynk8s-test-${Date.now()}`
-    try {
-      const t0 = Date.now()
-      // Trigger a test info event
-      const triggerRes = await fetch('https://events.pagerduty.com/v2/enqueue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          routing_key:  routingKey,
-          event_action: 'trigger',
-          dedup_key:    dedupKey,
-          payload: {
-            summary:  'VynK8s — settings connection test (auto-resolved)',
-            severity: 'info',
-            source:   'VynK8s Settings',
-          },
-        }),
-        signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
-      })
-      if (!triggerRes.ok) {
-        const d = await triggerRes.json().catch(() => ({}))
-        return NextResponse.json({ ok: false, error: d.message ?? `PagerDuty returned HTTP ${triggerRes.status}` })
-      }
-      // Immediately resolve so no noise in PD
-      await fetch('https://events.pagerduty.com/v2/enqueue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ routing_key: routingKey, event_action: 'resolve', dedup_key: dedupKey }),
-        signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
-      })
-      recordTestResult('pagerduty', true, `Event sent & resolved · ${Date.now()}ms`)
-      const latencyMs = Date.now() - t0
-      return NextResponse.json({ ok: true, latencyMs, message: 'Test event sent & auto-resolved in PagerDuty' })
-    } catch (e: any) {
-      return NextResponse.json({ ok: false, error: e.message ?? 'Unreachable' })
-    }
   }
 
   // ── Generic Webhook ───────────────────────────────────────────

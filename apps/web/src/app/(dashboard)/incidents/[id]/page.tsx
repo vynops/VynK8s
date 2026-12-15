@@ -29,8 +29,9 @@ type IncidentDoc = {
   labels: Record<string, string>; createdAt: string; updatedAt: string
   resolvedAt?: string; slaDeadline: string; slaBreached: boolean
   alertCount: number; alerts: AlertDoc[]; timeline: TimelineEvent[]
-  blastRadius: { affectedServices: string[]; affectedUsers: number; affectedRegions: string[]; slaBreached: boolean; dependentServices: string[] }
+  blastRadius: { affectedServices: string[]; affectedUsers: number; affectedRegions: string[]; slaBreached: boolean; dependentServices: string[]; affectedRequestsPerMin?: number; errorRatePct?: number; exposedHosts?: string[] }
   runbookUrls: string[]; linkedDeployments: string[]; source: 'auto' | 'manual'; durationMinutes: number
+  recentChanges?: { ts: string; user: string; client: string; verb: string; resource: string; namespace?: string; name?: string; sourceIPs: string[] }[]
   escalationLevel: number
 }
 
@@ -65,7 +66,7 @@ function SlaTag({ deadline, breached }: { deadline: string; breached: boolean })
 export default function IncidentDetailPage() {
   const params  = useParams()
   const id      = Array.isArray(params.id) ? params.id[0]! : (params.id as string)
-  const { activeCluster, user } = useDashboardStore()
+  const { activeCluster } = useDashboardStore()
   const [inc,       setInc]       = useState<IncidentDoc | null>(null)
   const [loading,   setLoading]   = useState(true)
   const [error,     setError]     = useState<string | null>(null)
@@ -111,13 +112,13 @@ export default function IncidentDetailPage() {
     try {
       const r = await fetch(`/api/incidents/${encodeURIComponent(id)}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getClusterHeaders() },
-        body: JSON.stringify({ ...body, actor: user?.name ?? 'operator' }),
+        body: JSON.stringify(body),
       })
       if (r.ok) setInc(await r.json())
       else { const d = await r.json().catch(() => ({})); setSaveError((d as any).error ?? `Error ${r.status}`) }
     } catch (e) { setSaveError(String(e)) }
     finally { setSaving(false) }
-  }, [id, inc, user?.name])
+  }, [id, inc])
 
   const changeState = (s: string) => { patch({ state: s }); setStateOpen(false) }
   const assign = () => { if (assVal.trim()) { patch({ owner: assVal.trim() }); setAssOpen(false) } }
@@ -523,6 +524,47 @@ export default function IncidentDetailPage() {
                   <span key={s} className="text-2xs px-2 py-0.5 rounded-full bg-danger/10 text-danger border border-danger/20">{s}</span>
                 ))}
               </div>
+            </div>
+          )}
+          {(inc.blastRadius.dependentServices.length > 0 || inc.blastRadius.affectedRequestsPerMin !== undefined) && (
+            <div className="rounded-xl bg-surface-900 border border-surface-800 p-4">
+              <p className="text-2xs font-semibold text-surface-400 uppercase tracking-wider mb-3">Exposure</p>
+              {inc.blastRadius.affectedRequestsPerMin !== undefined && (
+                <p className="text-xs text-surface-300 mb-2">
+                  {inc.blastRadius.affectedRequestsPerMin.toLocaleString()} req/min through ingress
+                  {inc.blastRadius.errorRatePct ? <span className="text-danger"> · {inc.blastRadius.errorRatePct}% 4xx/5xx</span> : null}
+                  <span className="block text-2xs text-surface-500">Request volume, not a user count; real users need RUM.</span>
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {inc.blastRadius.dependentServices.map(s => (
+                  <span key={s} className="text-2xs px-2 py-0.5 rounded-full bg-surface-800 border border-surface-700 font-mono text-surface-300">{s}</span>
+                ))}
+                {(inc.blastRadius.exposedHosts ?? []).map(h => (
+                  <span key={h} className="text-2xs px-2 py-0.5 rounded-full bg-warning/10 text-warning border border-warning/20">{h}</span>
+                ))}
+              </div>
+            </div>
+          )}
+          {(inc.recentChanges?.length ?? 0) > 0 && (
+            <div className="rounded-xl bg-surface-900 border border-surface-800 p-4">
+              <p className="text-2xs font-semibold text-surface-400 uppercase tracking-wider mb-3">Who changed what (before the incident)</p>
+              <ul className="space-y-2">
+                {inc.recentChanges!.map((c, i) => (
+                  <li key={i} className="text-xs text-surface-300">
+                    <span className="font-mono text-brand-400">{c.verb}</span> {c.resource}{c.name ? `/${c.name}` : ''}{c.namespace ? ` in ${c.namespace}` : ''}
+                    <span className="block text-2xs text-surface-500">{c.user} via {c.client}{c.sourceIPs[0] ? ` from ${c.sourceIPs[0]}` : ''} · {new Date(c.ts).toLocaleString()}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {inc.linkedDeployments.length > 0 && (
+            <div className="rounded-xl bg-surface-900 border border-surface-800 p-4">
+              <p className="text-2xs font-semibold text-surface-400 uppercase tracking-wider mb-3">Recent rollouts</p>
+              <ul className="space-y-1.5">
+                {inc.linkedDeployments.map(d => <li key={d} className="text-2xs font-mono text-surface-300 break-all">{d}</li>)}
+              </ul>
             </div>
           )}
           {inc.runbookUrls.length > 0 && (

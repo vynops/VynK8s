@@ -13,7 +13,7 @@ export async function POST(
   const { node } = await params
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
-  const { action } = await req.json() as { action: 'cordon' | 'uncordon' }
+  const { action } = await req.json().catch(() => ({})) as { action?: 'cordon' | 'uncordon' }
   if (action !== 'cordon' && action !== 'uncordon')
     return NextResponse.json({ error: 'action must be cordon or uncordon' }, { status: 400 })
 

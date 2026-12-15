@@ -15,66 +15,49 @@ function loadSloTargets(): Record<string, number> {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
+// Prometheus helpers throw on failure so the caller can report "unavailable"
+// instead of presenting an outage as a measured 0.
+
+async function promFetch(pathAndQuery: string): Promise<any[]> {
+  const PROM = await resolvePromUrl()
+  const r = await fetch(`${PROM}${pathAndQuery}`, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 } } as RequestInit)
+  if (!r.ok) throw new Error(`Prometheus HTTP ${r.status}`)
+  const j = await r.json()
+  if (j.status !== 'success') throw new Error(j.error ?? 'Prometheus query failed')
+  return j.data?.result ?? []
+}
 
 async function promRange(
   query: string, minutes: number, step: number,
 ): Promise<{ ts: number; value: number }[]> {
-  const PROM = await resolvePromUrl()
-  try {
-    const now   = Math.floor(Date.now() / 1000)
-    const start = now - minutes * 60
-    const url   = `${PROM}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${start}&end=${now}&step=${step}`
-    const r     = await fetch(url, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 } } as RequestInit)
-    const j     = await r.json()
-    const vals: [number, string][] = j.data?.result?.[0]?.values ?? []
-    return vals.map(([t, v]) => ({ ts: t * 1000, value: parseFloat(parseFloat(v).toFixed(2)) }))
-  } catch { return [] }
-}
-
-async function promInstant(query: string): Promise<number> {
-  const PROM = await resolvePromUrl()
-  try {
-    const r = await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(query)}`, {
-      signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 },
-    } as RequestInit)
-    const j = await r.json()
-    return parseFloat(j.data?.result?.[0]?.value?.[1] ?? '0')
-  } catch { return 0 }
+  const now   = Math.floor(Date.now() / 1000)
+  const start = now - minutes * 60
+  const result = await promFetch(`/api/v1/query_range?query=${encodeURIComponent(query)}&start=${start}&end=${now}&step=${step}`)
+  const vals: [number, string][] = result[0]?.values ?? []
+  return vals.map(([t, v]) => ({ ts: t * 1000, value: parseFloat(parseFloat(v).toFixed(2)) }))
 }
 
 async function promQuery(query: string): Promise<any[]> {
-  const PROM = await resolvePromUrl()
-  try {
-    const r = await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(query)}`, {
-      signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 },
-    } as RequestInit)
-    const j = await r.json()
-    return j.data?.result ?? []
-  } catch { return [] }
+  return promFetch(`/api/v1/query?query=${encodeURIComponent(query)}`)
 }
 
 async function promRangeAll(
   query: string, minutes: number, step: number,
 ): Promise<Array<{ metric: Record<string, string>; values: { ts: number; value: number }[] }>> {
-  const PROM = await resolvePromUrl()
-  try {
-    const now   = Math.floor(Date.now() / 1000)
-    const start = now - minutes * 60
-    const url   = `${PROM}/api/v1/query_range?query=${encodeURIComponent(query)}&start=${start}&end=${now}&step=${step}`
-    const r     = await fetch(url, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 } } as RequestInit)
-    const j     = await r.json()
-    return (j.data?.result ?? []).map((res: any) => ({
-      metric: res.metric as Record<string, string>,
-      values: (res.values ?? []).map(([t, v]: [number, string]) => ({
-        ts: t * 1000, value: parseFloat(parseFloat(v).toFixed(3))
-      }))
+  const now   = Math.floor(Date.now() / 1000)
+  const start = now - minutes * 60
+  const result = await promFetch(`/api/v1/query_range?query=${encodeURIComponent(query)}&start=${start}&end=${now}&step=${step}`)
+  return result.map((res: any) => ({
+    metric: res.metric as Record<string, string>,
+    values: (res.values ?? []).map(([t, v]: [number, string]) => ({
+      ts: t * 1000, value: parseFloat(parseFloat(v).toFixed(3))
     }))
-  } catch { return [] }
+  }))
 }
 
 async function k8sGet(path: string): Promise<any> {
-  const K8S = await resolveK8sUrl()
   try {
+    const K8S = await resolveK8sUrl()
     const r = await fetch(`${K8S}${path}`, {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 },
@@ -138,6 +121,11 @@ export async function GET(req: Request) {
   // Always use 7d for DORA frequency regardless of display window
   const dora7dStart = Math.floor(Date.now() / 1000) - 7 * 86400
 
+  // Metrics whose Prometheus query failed; reported so the UI shows "unavailable" instead of 0
+  const failed = new Set<string>()
+  const soft = <T,>(label: string, p: Promise<T>, fallback: T): Promise<T> =>
+    p.catch(() => { failed.add(label); return fallback })
+
   try {
     const [
       cpuHist, memHist, podHist,
@@ -145,18 +133,18 @@ export async function GET(req: Request) {
       rsData, deploysData,
       avail1hData, avail6hData, avail30dData, availHistAllData,
     ] = await Promise.all([
-      promRange('sum(rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum(rate(node_cpu_seconds_total[5m])) * 100', wc.minutes, wc.step),
-      promRange('(1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)) * 100', wc.minutes, wc.step),
-      promRange('sum(kube_pod_info)', wc.minutes, wc.step),
-      promQuery('kube_deployment_status_replicas_available'),
-      promQuery('kube_deployment_spec_replicas'),
-      promQuery('sum by (namespace,pod) (increase(kube_pod_container_status_restarts_total[24h]))'),
+      soft('cpu', promRange('sum(rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum(rate(node_cpu_seconds_total[5m])) * 100', wc.minutes, wc.step), []),
+      soft('memory', promRange('(1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)) * 100', wc.minutes, wc.step), []),
+      soft('pods', promRange('sum(kube_pod_info)', wc.minutes, wc.step), []),
+      soft('availability', promQuery('kube_deployment_status_replicas_available'), [] as any[]),
+      soft('availability', promQuery('kube_deployment_spec_replicas'), [] as any[]),
+      soft('restarts', promQuery('sum by (namespace,pod) (increase(kube_pod_container_status_restarts_total[24h]))'), [] as any[]),
       k8sGet('/apis/apps/v1/replicasets'),
       k8sGet('/apis/apps/v1/deployments'),
-      promQuery('avg_over_time(kube_deployment_status_replicas_available[1h]) / avg_over_time(kube_deployment_spec_replicas[1h]) * 100'),
-      promQuery('avg_over_time(kube_deployment_status_replicas_available[6h]) / avg_over_time(kube_deployment_spec_replicas[6h]) * 100'),
-      promQuery('avg_over_time(kube_deployment_status_replicas_available[30d]) / avg_over_time(kube_deployment_spec_replicas[30d]) * 100'),
-      promRangeAll('avg_over_time(kube_deployment_status_replicas_available[1d]) / avg_over_time(kube_deployment_spec_replicas[1d]) * 100', 30*24*60, 86400),
+      soft('availability', promQuery('avg_over_time(kube_deployment_status_replicas_available[1h]) / avg_over_time(kube_deployment_spec_replicas[1h]) * 100'), [] as any[]),
+      soft('availability', promQuery('avg_over_time(kube_deployment_status_replicas_available[6h]) / avg_over_time(kube_deployment_spec_replicas[6h]) * 100'), [] as any[]),
+      soft('availability', promQuery('avg_over_time(kube_deployment_status_replicas_available[30d]) / avg_over_time(kube_deployment_spec_replicas[30d]) * 100'), [] as any[]),
+      soft('availability', promRangeAll('avg_over_time(kube_deployment_status_replicas_available[1d]) / avg_over_time(kube_deployment_spec_replicas[1d]) * 100', 30*24*60, 86400), [] as Awaited<ReturnType<typeof promRangeAll>>),
     ])
 
     // ── Infrastructure ────────────────────────────────────────────────────
@@ -205,7 +193,7 @@ export async function GET(req: Request) {
       deployFrequency7d >= 1/7 ? 'medium' :
                                   'low'
 
-    // Change Failure Rate: deployments with unavailable replicas
+    // Current unhealthy-deployment share (not a windowed change failure rate): deployments with unavailable replicas now
     const allDeploys = ((deploysData.items ?? []) as any[]).filter(
       (d: any) => !SKIP_NS.has(d.metadata.namespace)
     )
@@ -263,8 +251,8 @@ export async function GET(req: Request) {
       const avail   = availMap[key]   ?? d.status?.availableReplicas ?? 0
       const pct        = desired > 0 ? parseFloat(((avail / desired) * 100).toFixed(2)) : 100
       const slaTarget   = sloTargets[key] ?? SLA_TARGET_DEFAULT
-      const errBudgRate = Math.max((100 - slaTarget) / 100, 0.0001)  // guard div-by-zero
-      const allowedDown = errBudgRate * BUDGET_WINDOW_MINS
+      const errBudgRate = Math.max((100 - slaTarget) / 100, 0.0001)  // guard div-by-zero in burn rates
+      const allowedDown = Math.max(100 - slaTarget, 0) / 100 * BUDGET_WINDOW_MINS  // 100% target allows zero downtime
 
       const historyPts = availHistMap[key] ?? []
       const historyComplete = hasCompleteDailyWindow(historyPts)
@@ -287,7 +275,9 @@ export async function GET(req: Request) {
       // Error budget remaining in minutes (30d rolling)
       const actualDownMins30d   = avail30d === null ? null : (1 - avail30d / 100) * BUDGET_WINDOW_MINS
       const budgetRemainingMins = actualDownMins30d === null ? null : parseFloat((allowedDown - actualDownMins30d).toFixed(1))
-      const budgetUsedPct       = actualDownMins30d === null ? null : Math.min(200, Math.max(0, Math.round((actualDownMins30d / allowedDown) * 100)))
+      const budgetUsedPct       = actualDownMins30d === null ? null
+        : allowedDown > 0 ? Math.max(0, Math.round((actualDownMins30d / allowedDown) * 100))
+        : actualDownMins30d > 0 ? 100 : 0
 
       // Burn classification (Google SRE thresholds)
       const fastBurn = (burnRate1h !== null && burnRate1h > 14.4) || (burnRate6h !== null && burnRate6h > 6)
@@ -326,8 +316,8 @@ export async function GET(req: Request) {
     const [cpuHistFc, memHistFc] = forecastMinutes === wc.minutes
       ? [cpuHist, memHist]
       : await Promise.all([
-          promRange('sum(rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum(rate(node_cpu_seconds_total[5m])) * 100', forecastMinutes, forecastStep),
-          promRange('(1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)) * 100', forecastMinutes, forecastStep),
+          soft('cpu', promRange('sum(rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum(rate(node_cpu_seconds_total[5m])) * 100', forecastMinutes, forecastStep), []),
+          soft('memory', promRange('(1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)) * 100', forecastMinutes, forecastStep), []),
         ])
 
     const cpuForecast = linearForecast(cpuHistFc, 48, forecastMinutes === 1440 ? 2 : 12)
@@ -372,6 +362,7 @@ export async function GET(req: Request) {
         deployFrequencyHistory,
       },
       sla: slaServices,
+      prometheus: { available: failed.size === 0, failed: [...failed] },
       source: 'live',
     })
   } catch (err) {

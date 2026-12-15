@@ -1,11 +1,10 @@
-﻿import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 
 async function promInstant(query: string): Promise<number> {
-  const K8S  = await resolveK8sUrl()
-  const PROM = await resolvePromUrl()
   try {
+    const PROM = await resolvePromUrl()
     const url = `${PROM}/api/v1/query?query=${encodeURIComponent(query)}`
     const r = await fetch(url, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS), next: { revalidate: 0 } })
     const json = await r.json()
@@ -45,6 +44,11 @@ export async function GET() {
   const nodes: any[]   = nodesData.items ?? []
   const pods: any[]    = podsData.items ?? []
   const deploys: any[] = deployData.items ?? []
+
+  // An empty node list means the API was unreachable; never report that as a healthy cluster.
+  if (nodes.length === 0) {
+    return NextResponse.json({ error: 'Cluster API unreachable or returned no nodes' }, { status: 503 })
+  }
 
   // ── Node health ──────────────────────────────────────────────
   const readyNodes = nodes.filter(n => {
@@ -95,20 +99,18 @@ export async function GET() {
     : 0
 
   // ── Uptime (% nodes ready) ───────────────────────────────────
-  const uptime = nodes.length > 0
-    ? parseFloat(((readyNodes / nodes.length) * 100).toFixed(2))
-    : 99.9
+  const uptime = parseFloat(((readyNodes / nodes.length) * 100).toFixed(2))
 
   return NextResponse.json({
     score,
     status,
     uptime,
-    mttr: 23,   // requires incident history — placeholder
-    mttd: 8,    // requires alert-to-incident correlation — placeholder
+    mttr: 0,  // not derived here; the dashboard reads MTTR from /api/incidents
+    mttd: 0,
     changeFailureRate,
     deploymentFrequency: workloadDeploys.length,
     trend: score >= 85 ? 'up' : score >= 70 ? 'stable' : 'down',
-    // debug metadata
+    // Source counts for the dashboard health tooltip
     _debug: {
       nodes: { total: nodes.length, ready: readyNodes },
       pods:  { workload: workloadPods.length, running: runningPods, failed: failedPods },

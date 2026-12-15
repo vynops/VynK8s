@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { assertOperator } from '@/lib/rbac'
 import { resolveK8sUrl } from '@/lib/cluster'
+import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
 
 type Action = 'restart_deployment' | 'scale_deployment' | 'delete_pod' | 'cordon_node' | 'uncordon_node'
 
@@ -22,6 +23,10 @@ export async function POST(req: Request) {
 
   const { action, name, namespace = 'default', replicas } = body
   if (!action || !name) return NextResponse.json({ error: 'action and name are required' }, { status: 400 })
+  if (action !== 'cordon_node' && action !== 'uncordon_node') {
+    const policy = checkNamespaceMutation(namespace)
+    if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status })
+  }
 
   let endpoint = ''
   let method: 'PATCH' | 'DELETE' = 'PATCH'
@@ -34,6 +39,10 @@ export async function POST(req: Request) {
       break
     case 'scale_deployment':
       if (typeof replicas !== 'number') return NextResponse.json({ error: 'replicas required for scale_deployment' }, { status: 400 })
+      {
+        const policy = checkReplicaScale(namespace, replicas)
+        if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status })
+      }
       endpoint  = `/apis/apps/v1/namespaces/${namespace}/deployments/${name}/scale`
       patchBody = { spec: { replicas } }
       break

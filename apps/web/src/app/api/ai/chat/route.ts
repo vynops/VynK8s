@@ -13,6 +13,7 @@ import { createRateLimiter } from '@/lib/rate-limit'
 import { getAIUsageFailure, recordAIUsage } from '@/lib/ai-usage'
 import { INTERNAL_BASE } from '@/lib/internal'
 import { resolveK8sUrl, resolvePromUrl, resolveAlertmanagerUrl, resolveClusterMeta, K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
 
 const DATA_DIR    = join(process.cwd(), 'data')
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
@@ -827,7 +828,7 @@ function createTools(requestHeaders: Headers) {
         liveContext: { failedPods: failedPods.slice(0, 5).map((p: any) => p.metadata.name), crashPods: crashPods.slice(0, 3).map((p: any) => p.metadata.name), oomPods: oomPods.slice(0, 3).map((p: any) => p.metadata.name), recentEvents, deployments: deployNames.slice(0, 5) },
         steps,
         escalation: problem.toLowerCase().includes('critical') || problem.toLowerCase().includes('down')
-          ? 'Page on-call SRE immediately. Check PagerDuty for active escalation policies.'
+          ? 'Page on-call SRE immediately via the configured Slack/Teams channels.'
           : 'Monitor for 15 minutes after applying fixes. Open P2 ticket if unresolved.',
       }
     },
@@ -910,12 +911,20 @@ function createTools(requestHeaders: Headers) {
     execute: async ({ action, namespace, name, replicas, dryRun }) => {
       const K8S = await resolveK8sUrl()
       const ns = namespace ?? 'default'
+      if (action === 'restart_deployment' || action === 'scale_deployment' || action === 'delete_pod') {
+        const namespacePolicy = checkNamespaceMutation(ns)
+        if (!namespacePolicy.ok) return { source: 'error', error: namespacePolicy.error }
+      }
+      if (action === 'scale_deployment') {
+        const scalePolicy = checkReplicaScale(ns, replicas)
+        if (!scalePolicy.ok) return { source: 'error', error: scalePolicy.error }
+      }
       const dryP = dryRun ? '?dryRun=All' : ''
       const t0 = Date.now()
       let endpoint = ''; let method = 'PATCH'; let body: object | null = null
       switch (action) {
         case 'restart_deployment':  endpoint = `/apis/apps/v1/namespaces/${ns}/deployments/${name}`;       body = { spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } } } } }; break
-        case 'scale_deployment':    if (!replicas) return { source: 'error', error: 'replicas required' }; endpoint = `/apis/apps/v1/namespaces/${ns}/deployments/${name}/scale`; body = { spec: { replicas } }; break
+        case 'scale_deployment':    endpoint = `/apis/apps/v1/namespaces/${ns}/deployments/${name}/scale`; body = { spec: { replicas } }; break
         case 'delete_pod':          endpoint = `/api/v1/namespaces/${ns}/pods/${name}`; method = 'DELETE'; body = null; break
         case 'cordon_node':         endpoint = `/api/v1/nodes/${name}`; body = { spec: { unschedulable: true } }; break
         case 'uncordon_node':       endpoint = `/api/v1/nodes/${name}`; body = { spec: { unschedulable: false } }; break

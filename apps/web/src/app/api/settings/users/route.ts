@@ -75,12 +75,15 @@ export async function POST(req: Request) {
   const deny = await assertAdmin()
   if (deny) return deny
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  }
   const { name, email, role, team, password } = body as {
     name: string; email: string; role?: string; team?: string; password: string
   }
 
-  if (!name?.trim() || !email?.trim() || !password?.trim()) {
+  if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !name.trim() || !email.trim() || !password.trim()) {
     return NextResponse.json({ error: 'name, email, and password are required' }, { status: 400 })
   }
   if (password.length < 8) {
@@ -125,7 +128,8 @@ export async function PATCH(req: Request) {
   const deny = await assertAdmin()
   if (deny) return deny
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   const { id, password, name, email, role, team, status } = body as {
     id: string; password?: string
     name?: string; email?: string; role?: string; team?: string
@@ -218,7 +222,7 @@ export async function DELETE(req: Request) {
   const deny = await assertAdmin()
   if (deny) return deny
 
-  const { id } = await req.json() as { id: string }
+  const { id } = await req.json().catch(() => ({})) as { id?: string }
   if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 })
   const users = readUsers()
   if (isDesignatedSuperAdmin(users, id)) {

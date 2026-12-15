@@ -35,7 +35,7 @@ export async function POST(req: Request) {
   const K8S  = await resolveK8sUrl()
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
-  const { name, namespace, pvcName, snapshotClassName } = await req.json()
+  const { name, namespace, pvcName, snapshotClassName } = await req.json().catch(() => ({}))
   if (!name || !namespace || !pvcName) {
     return NextResponse.json({ error: 'name, namespace and pvcName are required' }, { status: 400 })
   }

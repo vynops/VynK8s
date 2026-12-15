@@ -1,4 +1,4 @@
-﻿// ═══════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
 // VynK8s AI — Core Type Definitions
 // ═══════════════════════════════════════════════════════════
 
@@ -94,6 +94,20 @@ export interface BlastRadius {
   revenueImpact?: number     // USD/min
   slaBreached: boolean
   dependentServices: string[]
+  affectedRequestsPerMin?: number   // ingress traffic in front of the affected workloads; not a user count
+  errorRatePct?: number
+  exposedHosts?: string[]
+}
+
+export interface IncidentChange {
+  ts: string
+  user: string
+  client: string
+  verb: string
+  resource: string
+  namespace?: string
+  name?: string
+  sourceIPs: string[]
 }
 
 export interface RCAFinding {
@@ -131,6 +145,7 @@ export interface Incident {
   runbookUrl?: string
   slackChannel?: string
   linkedDeployments: string[]
+  recentChanges?: IncidentChange[]
   affectedServices?: string[]
   postmortemUrl?: string
 }

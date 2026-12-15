@@ -1186,7 +1186,7 @@ const TEMPLATES = [
       { id: 'n1', type: 'trigger' as const,   label: 'Error Rate > 5%',        description: 'Prometheus alert fires',               x: 80,  y: 80 },
       { id: 'n2', type: 'condition' as const, label: 'Duration > 2min?',       description: 'Wait to avoid flapping',               x: 280, y: 80 },
       { id: 'n3', type: 'action' as const,    label: 'Rollback Deployment',    description: 'kubectl rollout undo',                 x: 480, y: 60 },
-      { id: 'n4', type: 'notify' as const,    label: 'Page On-Call',           description: 'PagerDuty + Slack alert',             x: 680, y: 80 },
+      { id: 'n4', type: 'notify' as const,    label: 'Page On-Call',           description: 'Slack + Teams alert',             x: 680, y: 80 },
     ],
     edges: [
       { from: 'n1', to: 'n2' },

@@ -13,7 +13,7 @@ export async function POST(
   const { namespace, name } = await params
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
-  const { newSizeGi } = await req.json() as { newSizeGi: number }
+  const { newSizeGi } = await req.json().catch(() => ({})) as { newSizeGi?: number }
   if (!newSizeGi || newSizeGi <= 0) {
     return NextResponse.json({ error: 'newSizeGi must be a positive number' }, { status: 400 })
   }

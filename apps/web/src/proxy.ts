@@ -1,5 +1,6 @@
 import { auth } from '@/lib/auth'
 import { hasInternalSecret, isInternalPath } from '@/lib/internal'
+import { hasIngestToken, isIngestPath } from '@/lib/ingest-auth'
 
 export default auth((req) => {
   const isLoggedIn = !!req.auth
@@ -7,6 +8,7 @@ export default auth((req) => {
 
   if (pathname === '/api/settings/release/health') return
   if (isInternalPath(pathname) && hasInternalSecret(req.headers)) return
+  if (req.method === 'POST' && isIngestPath(pathname) && hasIngestToken(req.headers, pathname)) return
 
   const isBlocked = (req.auth?.user as { blocked?: boolean } | undefined)?.blocked === true
   if (isBlocked) {

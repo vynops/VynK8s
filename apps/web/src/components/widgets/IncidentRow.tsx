@@ -49,6 +49,11 @@ export function IncidentRow({ incident, onClick }: { incident: Incident; onClick
           {incident.blastRadius.affectedUsers > 0 && (
             <span className="text-danger">{incident.blastRadius.affectedUsers.toLocaleString()} users</span>
           )}
+          {incident.blastRadius.affectedRequestsPerMin !== undefined && incident.blastRadius.affectedRequestsPerMin > 0 && (
+            <span className={incident.blastRadius.errorRatePct ? 'text-danger' : undefined}>
+              {incident.blastRadius.affectedRequestsPerMin.toLocaleString()} req/min exposed{incident.blastRadius.errorRatePct ? ` · ${incident.blastRadius.errorRatePct}% errors` : ''}
+            </span>
+          )}
         </div>
       </div>
 

@@ -12,6 +12,7 @@ import { resolveK8sUrl, K8S_TIMEOUT_MS }                from '@/lib/cluster'
 import { appendAuditLog }                                from '@/app/api/settings/config/shared'
 import { auth }                                          from '@/lib/auth'
 import { assertOperator }                                from '@/lib/rbac'
+import { checkNamespaceMutation, checkReplicaScale, checkWorkloadManifest } from '@/lib/k8s-write-policy'
 
 const SLACK = process.env.SLACK_WEBHOOK_URL ?? ''
 
@@ -41,6 +42,14 @@ async function executeStep(
 ): Promise<{ ok: boolean; output: string }> {
   const ns     = step.namespace || namespace
   const target = step.target ?? ''
+  const mutatingActions = new Set([
+    'restart_deployment', 'rollback_deployment', 'scale_deployment',
+    'patch_memory_limit', 'delete_crashed_pod',
+  ])
+  if (mutatingActions.has(step.action)) {
+    const policy = checkNamespaceMutation(ns)
+    if (!policy.ok) return { ok: false, output: policy.error }
+  }
 
   try {
     switch (step.action) {
@@ -121,6 +130,8 @@ async function executeStep(
         }
         const prevTemplate = prevRS.spec?.template
         if (!prevTemplate) return { ok: false, output: 'Previous ReplicaSet has no pod template' }
+        const manifestPolicy = checkWorkloadManifest(ns, 'Deployment', { spec: { template: prevTemplate } })
+        if (!manifestPolicy.ok) return { ok: false, output: manifestPolicy.error }
         await k8sPatch(
           `/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/deployments/${encodeURIComponent(target)}`,
           { spec: { template: prevTemplate } }
@@ -134,6 +145,8 @@ async function executeStep(
         const dep = await k8sGet(`/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/deployments/${encodeURIComponent(target)}`)
         const cur = dep?.spec?.replicas ?? 1
         const next = step.replicas ?? (cur + 1)
+        const scalePolicy = checkReplicaScale(ns, next)
+        if (!scalePolicy.ok) return { ok: false, output: scalePolicy.error }
         await k8sPatch(
           `/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/deployments/${encodeURIComponent(target)}/scale`,
           { spec: { replicas: next } }

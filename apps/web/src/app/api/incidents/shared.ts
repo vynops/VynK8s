@@ -3,6 +3,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from '
 import { join, dirname } from 'path'
 import { readConfig, appendAuditLog } from '@/app/api/settings/config/shared'
 import { notifyIncident } from '@/lib/notify'
+import { collectSecurityAlerts } from '@/lib/security-alerts'
+import { enrichIncidentImpact, type ChangeRef } from '@/lib/incident-impact'
 
 // SLA window (minutes) per severity — reads runtime config, falls back to defaults
 export function getSlaMinutes(): Record<string, number> {
@@ -131,9 +133,14 @@ export type IncidentDoc = {
     slaBreached: boolean
     dependentServices: string[]
     revenueImpact?: number
+    /** Ingress traffic in front of the affected workloads; real user counts need RUM, so affectedUsers stays 0. */
+    affectedRequestsPerMin?: number
+    errorRatePct?: number
+    exposedHosts?: string[]
   }
   runbookUrls: string[]
   linkedDeployments: string[]
+  recentChanges?: ChangeRef[]
   source: 'auto' | 'manual'
   durationMinutes: number
   escalationLevel: number
@@ -328,6 +335,11 @@ export function reconcileAutoIncidents(incidents: IncidentDoc[], hasPrometheus: 
     existing.alerts = detected.alerts
     existing.alertCount = detected.alertCount
     existing.severity = detected.severity
+    existing.description = detected.description
+    existing.recentChanges = detected.recentChanges
+    existing.linkedDeployments = detected.linkedDeployments
+    const { dependentServices, exposedHosts, affectedRequestsPerMin, errorRatePct } = detected.blastRadius
+    existing.blastRadius = { ...existing.blastRadius, dependentServices, exposedHosts, affectedRequestsPerMin, errorRatePct }
     existing.updatedAt = now
     existing.slaBreached = (existing.resolvedAt ? new Date(existing.resolvedAt).getTime() : Date.now()) > new Date(existing.slaDeadline).getTime()
   }
@@ -389,13 +401,14 @@ function buildIncident(
   const createdAt = new Date(minStartMs).toISOString()
   const slaDeadline = new Date(slaDeadlineMs).toISOString()
 
+  const origin = alerts.every(a => a.source !== 'prometheus') ? 'VynK8s security monitoring' : 'Prometheus'
   const timeline: TimelineEvent[] = [
     {
       id: `tl-${groupKey}-fired`,
       ts: createdAt,
       type: 'alert',
       title: `${alerts.length} alert${alerts.length > 1 ? 's' : ''} detected`,
-      description: `Prometheus detected: ${alerts.map(a => a.name).join(', ')}`,
+      description: `${origin} detected: ${alerts.map(a => a.name).join(', ')}`,
       severity,
       actor: 'system',
     },
@@ -417,14 +430,14 @@ function buildIncident(
   return {
     id: `INC-${groupKey.toUpperCase().replace(/-/g, '-')}`,
     title: groupTitle,
-    description: `${alerts.length} related ${severity}-severity alert${alerts.length > 1 ? 's' : ''} detected by Prometheus have been firing since ${new Date(minStartMs).toUTCString()}. Affected component: ${service}.`,
+    description: `${alerts.length} related ${severity}-severity alert${alerts.length > 1 ? 's' : ''} detected by ${origin} have been firing since ${new Date(minStartMs).toUTCString()}. Affected component: ${service}.`,
     severity,
     state: 'investigating',
     owner: 'Unassigned',
     team: 'Platform Engineering',
     service,
     environment: 'production',
-    labels: { source: 'prometheus', component: service },
+    labels: { source: origin === 'Prometheus' ? 'prometheus' : 'vynk8s-security', component: service },
     createdAt,
     updatedAt: createdAt,
     slaDeadline,
@@ -502,8 +515,8 @@ export async function buildAutoIncidents(): Promise<{ incidents: IncidentDoc[]; 
       const cfg = COMPONENT_GROUPS.find(g => g.key === gKey)
       groupMap[gKey] = {
         key: gKey,
-        title: cfg?.title ?? `${r.metric?.namespace ?? job} Issues`,
-        service: cfg?.service ?? r.metric?.namespace ?? job ?? 'unknown',
+        title: cfg?.title ?? `${r.metric?.namespace || job || 'unknown'} Issues`,
+        service: cfg?.service ?? (r.metric?.namespace || job || 'unknown'),
         alerts: [],
         minStart: startMs,
         runbookUrls: [],
@@ -529,13 +542,26 @@ export async function buildAutoIncidents(): Promise<{ incidents: IncidentDoc[]; 
     })
   }
 
+  const securityAlerts = await collectSecurityAlerts(now)
+  if (securityAlerts.length) {
+    groupMap['security-runtime'] = {
+      key: 'security-runtime',
+      title: 'Suspicious Workload or Runtime Activity',
+      service: 'security',
+      alerts: securityAlerts,
+      minStart: Math.min(...securityAlerts.map(a => Date.parse(a.startsAt) || now)),
+      runbookUrls: [],
+    }
+  }
+
   const incidents: IncidentDoc[] = Object.values(groupMap).map(g =>
     buildIncident(g.key, g.title, g.service, g.alerts, g.minStart, now, g.runbookUrls)
   )
+  await Promise.all(incidents.map(incident => enrichIncidentImpact(incident, now).catch(() => undefined)))
 
   const totalAlerts = firingResults.filter(
     r => r.metric?.alertname !== 'Watchdog' && r.metric?.severity !== 'none'
-  ).length
+  ).length + securityAlerts.length
 
   return { incidents, totalAlerts, hasPrometheus: alertsJson?.status === 'success' && Array.isArray(alertsJson?.data?.result) }
 }

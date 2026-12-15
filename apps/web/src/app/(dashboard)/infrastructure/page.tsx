@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import React, { Fragment, useState, useMemo, useCallback, useEffect, useRef, Suspense } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -430,7 +430,7 @@ function InfrastructureInner() {
   const [expandedDiskNodes, setExpandedDiskNodes] = useState<Set<string>>(new Set())
   const [pvFilter, setPvFilter] = useState<string>('all')
   const [createModal, setCreateModal] = useState<{ eventId: string; reason: string; namespace: string; message: string } | null>(null)
-  const [createForm, setCreateForm] = useState({ title: '', severity: 'high' as 'critical' | 'high' | 'medium', owner: 'on-call@vynk8s.local' })
+  const [createForm, setCreateForm] = useState({ title: '', severity: 'high' as 'critical' | 'high' | 'medium', owner: '' })
   const [createSuccess, setCreateSuccess] = useState<string | null>(null)
   const [yamlTarget, setYamlTarget] = useState<{ kind: string; namespace: string; name: string } | null>(null)
   const [describeTarget, setDescribeTarget] = useState<{ kind: string; namespace: string; name: string } | null>(null)
@@ -826,7 +826,7 @@ function InfrastructureInner() {
     setTimeout(() => {
       setCreateModal(null)
       setCreateSuccess(null)
-      setCreateForm({ title: '', severity: 'high', owner: 'on-call@vynk8s.local' })
+      setCreateForm({ title: '', severity: 'high', owner: '' })
     }, 1800)
   }, [createModal, createForm])
 
@@ -2848,6 +2848,7 @@ function InfrastructureInner() {
                         <label className="block text-2xs font-semibold text-surface-400 uppercase tracking-wider mb-1">Owner</label>
                         <input
                           value={createForm.owner}
+                          placeholder="Unassigned"
                           onChange={e => setCreateForm(f => ({ ...f, owner: e.target.value }))}
                           className="w-full bg-surface-800 border border-surface-700 rounded-xl px-3 py-2 text-sm text-white placeholder-surface-500 outline-none focus:border-brand-500 transition-colors"
                         />

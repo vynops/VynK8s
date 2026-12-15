@@ -79,7 +79,7 @@ export async function PATCH(
       ts:          nowIso,
       type:        'user_action',
       title:       `Status \u2192 ${body.state}`,
-      description: `Transitioned ${prev} \u2192 ${body.state}${typeof body.actor === 'string' && body.actor ? ` by ${body.actor}` : ''}`,
+      description: `Transitioned ${prev} \u2192 ${body.state}`,
       actor,
     })
   }

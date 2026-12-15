@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { assertOperator } from '@/lib/rbac'
 import { resolveK8sUrl } from '@/lib/cluster'
+import { checkNamespaceMutation } from '@/lib/k8s-write-policy'
 
 
 export async function POST(
@@ -12,6 +13,8 @@ export async function POST(
   if (deny) return deny
   if (!K8S) return NextResponse.json({ ok: true, source: 'mock' })
   const { namespace, name } = await params
+  const policy = checkNamespaceMutation(namespace)
+  if (!policy.ok) return NextResponse.json({ ok: false, error: policy.error }, { status: policy.status })
   const { suspend } = await req.json().catch(() => ({ suspend: true }))
 
   try {

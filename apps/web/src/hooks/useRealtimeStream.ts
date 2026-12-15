@@ -4,12 +4,12 @@ import { useEffect, useRef } from 'react'
 import { useDashboardStore } from '@/store'
 
 interface MetricsPayload {
-  cpuUsage: number
-  memoryUsage: number
-  requestRate: number
-  errorRate: number
-  p99Latency: number
-  activePods: number
+  cpuUsage: number | null
+  memoryUsage: number | null
+  requestRate: number | null
+  errorRate: number | null
+  p99Latency: number | null
+  activePods: number | null
 }
 
 interface SSEEvent {
@@ -48,7 +48,11 @@ export function useRealtimeStream() {
       try {
         const data = JSON.parse(event.data) as SSEEvent
         if (data.type === 'metrics' && data.payload) {
-          updateClusterMetrics(data.payload)
+          // Skip metrics the source could not supply instead of overwriting with zeros
+          const known = Object.fromEntries(
+            Object.entries(data.payload).filter(([, v]) => typeof v === 'number'),
+          )
+          updateClusterMetrics(known)
         }
       } catch {
         // ignore malformed events

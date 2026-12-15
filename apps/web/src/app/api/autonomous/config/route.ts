@@ -20,7 +20,8 @@ export async function POST(req: Request) {
   const deny = await assertOperator()
   if (deny) return deny
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   const cfg  = readConfig() as any
 
   if (typeof body.enabled             === 'boolean') cfg.autonomous_enabled              = body.enabled

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { assertOperator } from '@/lib/rbac'
 import { resolveK8sUrl } from '@/lib/cluster'
+import { checkReplicaScale } from '@/lib/k8s-write-policy'
 
 
 export async function PATCH(
@@ -12,8 +13,9 @@ export async function PATCH(
   if (deny) return deny
   if (!K8S) return NextResponse.json({ ok: true, source: 'mock' })
   const { namespace, name } = await params
-  const { replicas } = await req.json()
-  if (typeof replicas !== 'number') return NextResponse.json({ ok: false, error: 'replicas required' }, { status: 400 })
+  const { replicas } = await req.json().catch(() => ({}))
+  const policy = checkReplicaScale(namespace, replicas)
+  if (!policy.ok) return NextResponse.json({ ok: false, error: policy.error }, { status: policy.status })
   try {
     const r = await fetch(
       `${K8S}/apis/apps/v1/namespaces/${namespace}/statefulsets/${name}/scale`,

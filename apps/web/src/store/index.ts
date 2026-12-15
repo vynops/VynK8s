@@ -94,11 +94,11 @@ interface DashboardState {
 }
 
 const defaultUser: User = {
-  id: 'u1',
-  name: 'Alex Karev',
-  email: 'alex@vynk8s.local',
-  role: 'admin',
-  team: 'Platform Engineering',
+  id: 'unknown',
+  name: 'Signed-in user',
+  email: '',
+  role: 'viewer',
+  team: '',
 }
 
 export const useDashboardStore = create<DashboardState>()(
@@ -122,7 +122,7 @@ export const useDashboardStore = create<DashboardState>()(
       commandPaletteOpen: false,
       rightSidebarOpen: true,
       mobileNavOpen: false,
-      activeIncidentId: 'inc-001',
+      activeIncidentId: null,
       clusterStatus: 'checking' as const,
       clusterStatusCheckedAt: null,
       isRealtimeActive: readRealtimeActive(),

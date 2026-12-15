@@ -139,10 +139,10 @@ app.prepare().then(() => {
           headers: { Authorization: `Bearer ${CRON_SECRET}` },
           signal: AbortSignal.timeout(240_000),
         })
-        const result = await response.json()
-        console.log(`[cron] incident cycle status=${response.status} healthy=${result.ok === true} pending=${result.pending ?? 'unknown'}`)
-      } catch {
-        console.error('[cron] incident cycle failed')
+        const result = await response.json().catch(() => ({}))
+        console.log(`[cron] incident cycle status=${response.status} ok=${result.ok === true} prometheus=${result.hasPrometheus ?? 'unknown'} pending=${result.pending ?? 'unknown'} abandoned=${result.abandoned ?? 'unknown'} escalationFailures=${result.escalationFailures ?? 'unknown'}`)
+      } catch (e) {
+        console.error('[cron] incident cycle failed:', e instanceof Error ? e.message : e)
       } finally {
         incidentRunning = false
       }

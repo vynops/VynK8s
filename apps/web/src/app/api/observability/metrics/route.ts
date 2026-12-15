@@ -1,18 +1,19 @@
-﻿import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 async function promInstant(q: string): Promise<number> {
-  const PROM = await resolvePromUrl()
   try {
+    const PROM = await resolvePromUrl()
     const r = await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) })
     const j = await r.json()
-    return parseFloat(j.data?.result?.[0]?.value?.[1] ?? '0')
+    const v = parseFloat(j.data?.result?.[0]?.value?.[1] ?? '0')
+    return Number.isFinite(v) ? v : 0
   } catch { return 0 }
 }
 
 async function promRange(q: string, minutes = 60, step = 120): Promise<{ ts: number; value: number }[]> {
-  const PROM = await resolvePromUrl()
   try {
+    const PROM = await resolvePromUrl()
     const now     = Math.floor(Date.now() / 1000)
     const start   = now - minutes * 60
     const url     = `${PROM}/api/v1/query_range?query=${encodeURIComponent(q)}&start=${start}&end=${now}&step=${step}`
@@ -26,8 +27,8 @@ async function promRange(q: string, minutes = 60, step = 120): Promise<{ ts: num
 }
 
 async function k8sGet(path: string) {
-  const K8S = await resolveK8sUrl()
   try {
+    const K8S = await resolveK8sUrl()
     const r = await fetch(`${K8S}${path}`, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) })
     return r.json()
   } catch { return { items: [] } }
@@ -93,19 +94,21 @@ export async function GET(req: Request) {
   ])
 
   // Build lookup maps — match by service, exported_service, or ingress name
-  function buildSvcMap(results: any[]): Record<string, number> {
+  // Counters are summed per key; quantiles must not be summed, so take the worst series per key.
+  function buildSvcMap(results: any[], mode: 'sum' | 'max' = 'sum'): Record<string, number> {
     const map: Record<string, number> = {}
     for (const r of results) {
       const val = parseFloat(r.value?.[1] ?? '0')
-      const keys = [r.metric?.service, r.metric?.exported_service, r.metric?.ingress].filter(Boolean)
-      for (const k of keys) map[k] = (map[k] ?? 0) + val
+      if (!Number.isFinite(val)) continue
+      const keys = new Set<string>([r.metric?.service, r.metric?.exported_service, r.metric?.ingress].filter(Boolean))
+      for (const k of keys) map[k] = mode === 'sum' ? (map[k] ?? 0) + val : Math.max(map[k] ?? 0, val)
     }
     return map
   }
   const svcReqMap  = buildSvcMap(svcReqData)
   const svcErrMap  = buildSvcMap(svcErrData)
-  const svcP50Map  = buildSvcMap(svcP50Data)
-  const svcP99Map  = buildSvcMap(svcP99Data)
+  const svcP50Map  = buildSvcMap(svcP50Data, 'max')
+  const svcP99Map  = buildSvcMap(svcP99Data, 'max')
 
   // Build serviceMetrics from live deployments
   const deploys: any[] = deployData.items ?? []
@@ -115,15 +118,15 @@ export async function GET(req: Request) {
     const desired   = d.spec.replicas ?? 1
     const ready     = d.status.readyReplicas ?? 0
     const avail     = desired > 0 ? (ready / desired) * 100 : 0
-    const restarts  = restartByNs[ns] ?? 0
     // Use nginx per-service metrics if available, fall back to restart-derived estimate
     // Try name alone, ns/name, and name without common suffixes (e.g. "-svc", "-service")
     const nameBase  = name.replace(/-(svc|service|app)$/, '')
     const reqRate   = svcReqMap[name] ?? svcReqMap[`${ns}/${name}`] ?? svcReqMap[nameBase] ?? 0
     const errReqs   = svcErrMap[name] ?? svcErrMap[`${ns}/${name}`] ?? svcErrMap[nameBase] ?? 0
+    // No request metrics for this service: report 0 (rendered as "—") rather than inventing a rate from restarts
     const errorRate = reqRate > 0
       ? parseFloat(((errReqs / reqRate) * 100).toFixed(2))
-      : parseFloat(Math.min(restarts / 5, 20).toFixed(2))
+      : 0
     const p50Latency = parseFloat((svcP50Map[name] ?? svcP50Map[`${ns}/${name}`] ?? svcP50Map[nameBase] ?? 0).toFixed(1))
     const p99Latency = parseFloat((svcP99Map[name] ?? svcP99Map[`${ns}/${name}`] ?? svcP99Map[nameBase] ?? 0).toFixed(1))
     const status: 'healthy' | 'degraded' | 'critical' =
@@ -139,7 +142,7 @@ export async function GET(req: Request) {
       availability: parseFloat(avail.toFixed(2)),
       status,
       dependsOn:    [],
-      history:      [{ ts: Date.now(), value: parseFloat(avail.toFixed(1)) }],
+      history:      [],
     }
   })
 

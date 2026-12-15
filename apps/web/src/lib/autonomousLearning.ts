@@ -20,7 +20,7 @@ const OUTCOMES_FILE = join(DATA_DIR, 'autonomous.outcomes.jsonl')
 export interface ActionEntry {
   id:          string
   ts:          string
-  result:      'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable'
+  result:      'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable' | 'blocked'
   action:      string
   target:      string
   namespace:   string

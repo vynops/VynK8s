@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import { useState, useMemo, useEffect, useCallback, Fragment, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -276,13 +276,18 @@ function ScaleModal({ deployment, onClose, onDone }: { deployment: K8sDeployment
 
   const apply = async () => {
     setLoading(true); setError(null)
-    const r = await fetch(`/api/k8s/deployments/${deployment.namespace}/${deployment.name}/scale`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getClusterHeaders() },
-      body: JSON.stringify({ replicas }),
-    })
-    const j = await r.json()
-    if (j.ok) { onDone(); onClose() } else setError(j.error ?? 'Failed')
-    setLoading(false)
+    try {
+      const r = await fetch(`/api/k8s/deployments/${deployment.namespace}/${deployment.name}/scale`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getClusterHeaders() },
+        body: JSON.stringify({ replicas }),
+      })
+      const j = await r.json()
+      if (j.ok) { onDone(); onClose() } else setError(j.error ?? 'Failed')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Request failed')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -315,13 +320,18 @@ function ScaleSTSModal({ sts, onClose, onDone }: { sts: K8sStatefulSet; onClose:
 
   const apply = async () => {
     setLoading(true); setError(null)
-    const r = await fetch(`/api/k8s/statefulsets/${sts.namespace}/${sts.name}/scale`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getClusterHeaders() },
-      body: JSON.stringify({ replicas }),
-    })
-    const j = await r.json()
-    if (j.ok) { onDone(); onClose() } else setError(j.error ?? 'Failed')
-    setLoading(false)
+    try {
+      const r = await fetch(`/api/k8s/statefulsets/${sts.namespace}/${sts.name}/scale`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getClusterHeaders() },
+        body: JSON.stringify({ replicas }),
+      })
+      const j = await r.json()
+      if (j.ok) { onDone(); onClose() } else setError(j.error ?? 'Failed')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Request failed')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -2332,7 +2342,7 @@ function KubernetesInner() {
                   const avgCls = avg >= 80 ? 'text-success' : avg >= 60 ? 'text-warning' : 'text-danger'
                   return <span>Fleet health: <span className={cn('font-semibold tabular-nums', avgCls)}>{avg}/100</span></span>
                 })()}
-                <span className="ml-auto text-surface-600 italic">Non-live clusters show demo data. Connect via kubectl proxy.</span>
+                <span className="ml-auto text-surface-600 italic">Counts and usage shown are from the last probe of each cluster. Re-probe in Settings → Clusters to refresh.</span>
               </div>
             </div>
 
@@ -4132,8 +4142,8 @@ function KubernetesInner() {
                                   <div className="grid grid-cols-3 gap-2">
                                     {[
                                       ['Req/s', im.metrics.reqPerSec.toFixed(2)],
-                                      ['Error %', `${im.metrics.errorRate.toFixed(1)}%`],
-                                      ['P95 Latency', `${im.metrics.p95LatencyMs}ms`],
+                                      ['Error %', im.metrics.errorRate == null ? '—' : `${im.metrics.errorRate.toFixed(1)}%`],
+                                      ['P95 Latency', im.metrics.p95LatencyMs == null ? '—' : `${im.metrics.p95LatencyMs}ms`],
                                     ].map(([label, val]) => (
                                       <div key={label} className="bg-surface-900 rounded-lg px-3 py-2">
                                         <div className="text-2xs text-surface-500 mb-0.5">{label}</div>

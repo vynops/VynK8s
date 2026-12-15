@@ -9,6 +9,7 @@ import {
   Activity, ChevronDown, ChevronRight, Bug, Zap, Globe, Key, Wrench, Loader2,
 } from 'lucide-react'
 import { useLiveData } from '@/hooks/useLiveData'
+import { ThreatFindingsPanel } from '@/components/widgets/ThreatFindingsPanel'
 import { cn, timeAgo } from '@/lib/utils'
 import { getClusterHeaders, useDashboardStore } from '@/store'
 import { useSession } from 'next-auth/react'
@@ -495,6 +496,7 @@ function SecurityInner() {
 
         {tab === 'Overview' && (
           <>
+            <ThreatFindingsPanel />
             <div className="rounded-2xl bg-surface-900 border border-surface-800 p-5">
               <div className="flex items-start gap-6">
                 <ScoreGauge score={data.score} grade={data.grade} />

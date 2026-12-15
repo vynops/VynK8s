@@ -1,16 +1,15 @@
 import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl, resolveClusterMeta, K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { readConfig } from '@/app/api/settings/config/shared'
 
-const CPU_PER_CORE_HR  = 0.048
-const MEM_PER_GIB_HR   = 0.006
 const HOURS_PER_MONTH  = 730
 const SKIP_NS = new Set(['kube-system', 'kube-public', 'kube-node-lease'])
 
 // -- Helpers ---------------------------------------------------
 
 async function pq(query: string): Promise<any[]> {
-  const PROM = await resolvePromUrl()
   try {
+    const PROM = await resolvePromUrl()
     const r = await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(query)}`, {
       signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
       next: { revalidate: 0 },
@@ -21,8 +20,8 @@ async function pq(query: string): Promise<any[]> {
 }
 
 async function k8sGet(path: string): Promise<any> {
-  const K8S = await resolveK8sUrl()
   try {
+    const K8S = await resolveK8sUrl()
     const r = await fetch(`${K8S}${path}`, {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
@@ -53,16 +52,16 @@ const SEV_ORDER: Record<string, number> = { critical: 4, high: 3, medium: 2, low
 
 export async function GET(req: Request) {
   const now = Date.now()
-  const url = new URL(req.url)
-  const windowMin = Math.max(60, parseInt(url.searchParams.get('window') ?? '10080'))
-  const windowMs = windowMin * 60 * 1000
-  const sevenDaysAgo = now - windowMs
+  const cfg = readConfig()
+  const CPU_PER_CORE_HR = cfg.finops_cpu_per_core_hr ?? 0.048
+  const MEM_PER_GIB_HR  = cfg.finops_mem_per_gib_hr  ?? 0.006
 
   const [clusterMeta, [
     versionData, nodesData, podsData, deploysData, rsData,
     alertsFiring, alertsForState,
     cpuRequestedRaw, memRequestedRaw,
     cpuActualRaw, memAvailRaw, memTotalRaw,
+    cpuUsedCoresRaw, memUsedBytesRaw,
   ]] = await Promise.all([
     resolveClusterMeta(),
     Promise.all([
@@ -78,6 +77,8 @@ export async function GET(req: Request) {
     pq('sum(rate(node_cpu_seconds_total{mode!="idle"}[5m])) / sum(rate(node_cpu_seconds_total[5m])) * 100'),
     pq('node_memory_MemAvailable_bytes'),
     pq('node_memory_MemTotal_bytes'),
+    pq('sum(rate(container_cpu_usage_seconds_total{container!="",namespace!=""}[5m]))'),
+    pq('sum(container_memory_working_set_bytes{container!="",namespace!=""})'),
   ])])
 
   // -- 1. Cluster basics -----------------------------------------
@@ -118,25 +119,23 @@ export async function GET(req: Request) {
   const memUsedPct    = parseFloat(memTotal) > 0
     ? (1 - parseFloat(memAvail) / parseFloat(memTotal)) * 100 : 0
 
-  // CPU requested from kube-state-metrics (in cores)
-  const cpuReqCores = parseFloat(cpuRequestedRaw[0]?.value?.[1] ?? '0')
-  const memReqGiB   = parseFloat(memRequestedRaw[0]?.value?.[1] ?? '0') / (1024 ** 3)
-  const cpuActCores = cpuReqCores > 0
-    ? cpuReqCores * (cpuActualPct / 100)
-    : parseFloat(cpuActualRaw[0]?.value?.[1] ?? '0') / 100
+  // Requests come from kube-state-metrics; actual usage comes from cAdvisor workload metrics,
+  // so waste compares like with like (workload usage vs workload requests).
+  const cpuReqCores = parseFloat(cpuRequestedRaw[0]?.value?.[1] ?? '0') || 0
+  const memReqGiB   = (parseFloat(memRequestedRaw[0]?.value?.[1] ?? '0') || 0) / (1024 ** 3)
+  const cpuUsedCores = parseFloat(cpuUsedCoresRaw[0]?.value?.[1] ?? '0') || 0
+  const memUsedGiB   = (parseFloat(memUsedBytesRaw[0]?.value?.[1] ?? '0') || 0) / (1024 ** 3)
 
   const computeCostPerMo  = (cpuReqCores * CPU_PER_CORE_HR + memReqGiB * MEM_PER_GIB_HR) * HOURS_PER_MONTH
-  const cpuEfficiency     = cpuReqCores > 0 ? Math.min(100, Math.round(cpuActualPct / 100 * cpuReqCores / cpuReqCores * 100)) : Math.round(cpuActualPct)
-  const memEfficiency     = memTotal ? Math.round(memUsedPct) : 0
-  const cpuWastedCores    = Math.max(0, cpuReqCores - cpuActCores)
-  const memWastedGiB      = Math.max(0, memReqGiB * (1 - memUsedPct / 100))
+  const cpuWastedCores    = Math.max(0, cpuReqCores - cpuUsedCores)
+  const memWastedGiB      = Math.max(0, memReqGiB - memUsedGiB)
   const wastedPerMo       = (cpuWastedCores * CPU_PER_CORE_HR + memWastedGiB * MEM_PER_GIB_HR) * HOURS_PER_MONTH
 
   const cost = {
     totalPerMo:     Math.round(computeCostPerMo * 100) / 100,
     wastedPerMo:    Math.round(wastedPerMo * 100) / 100,
-    cpuEfficiency:  Math.round(cpuActualPct),
-    memEfficiency:  Math.round(memUsedPct),
+    cpuEfficiency:  cpuReqCores > 0 ? Math.min(100, Math.round(cpuUsedCores / cpuReqCores * 100)) : 0,
+    memEfficiency:  memReqGiB > 0 ? Math.min(100, Math.round(memUsedGiB / memReqGiB * 100)) : 0,
     cpuPct:         Math.round(cpuActualPct * 10) / 10,
     memPct:         Math.round(memUsedPct * 10) / 10,
   }
@@ -149,14 +148,13 @@ export async function GET(req: Request) {
     return desired > 0
   })
 
-  const recentRSes    = workloadRSes.filter(rs => {
+  const countSince = (days: number) => workloadRSes.filter(rs => {
     const t = new Date(rs.metadata?.creationTimestamp ?? 0).getTime()
-    return t > sevenDaysAgo
-  })
-
-  const windowDays = windowMin / (60 * 24)
-  const deployFrequency7d  = windowDays > 0 ? recentRSes.length / windowDays : 0
-  const deployFrequency30d = deployFrequency7d  // kept for compat
+    return t > now - days * 24 * 3600 * 1000
+  }).length
+  const recentDeploys = countSince(7)
+  const deployFrequency7d  = recentDeploys / 7
+  const deployFrequency30d = countSince(30) / 30
 
   const totalWorkloadDeploys = deploys.filter(d => !SKIP_NS.has(d.metadata?.namespace ?? ''))
   const unavailDeploys = totalWorkloadDeploys.filter(d => (d.status?.unavailableReplicas ?? 0) > 0)
@@ -178,7 +176,7 @@ export async function GET(req: Request) {
     successRate,
     changeFailureRate,
     totalDeploys:   totalWorkloadDeploys.length,
-    recentDeploys:  recentRSes.length,
+    recentDeploys,
     frequencyBand,
     cfrBand: changeFailureRate < 5 ? 'elite' : changeFailureRate < 15 ? 'high' : changeFailureRate < 30 ? 'medium' : 'low',
   }
@@ -213,7 +211,7 @@ export async function GET(req: Request) {
       id: 'ins-alert-age',
       type: 'alert',
       title: `${criticalAlerts} critical alert${criticalAlerts !== 1 ? 's' : ''} firing for ${oldestAlertDays}+ days`,
-      description: `Alerts: ${realAlerts.map(r => r.metric?.alertname).join(', ')}. SLA has been exceeded — investigate Prometheus scrape config for these targets.`,
+      description: `Alerts: ${realAlerts.map(r => r.metric?.alertname).join(', ')}. Review the alert rules and the affected targets in Prometheus.`,
       severity: 'critical',
       action: '/incidents',
     })

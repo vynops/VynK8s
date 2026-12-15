@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { assertOperator, assertSession } from '@/lib/rbac'
+import { checkWorkloadManifest } from '@/lib/k8s-write-policy'
 
 
 const RESOURCE_PATHS: Record<string, string> = {
@@ -80,6 +81,9 @@ export async function PATCH(req: Request) {
   try { parsed = JSON.parse(body) } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
+
+  const policy = checkWorkloadManifest(namespace, kind, parsed)
+  if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status })
 
   let path = RESOURCE_PATHS[kind]
   if (!path) return NextResponse.json({ error: `Unknown kind: ${kind}` }, { status: 400 })

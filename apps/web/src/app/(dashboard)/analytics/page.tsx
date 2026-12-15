@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import { useState, useMemo, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -45,6 +45,7 @@ interface AnalyticsData {
     activeDeploys: number; deployFrequencyHistory: DayCount[]
   }
   sla: SlaService[]
+  prometheus?: { available: boolean; failed: string[] }
   source: string
 }
 
@@ -172,6 +173,10 @@ function AnalyticsInner() {
     EMPTY, undefined, 60_000,
   )
   const { infra, dora, sla } = data
+  const promFailed = data.prometheus?.failed ?? []
+  const cpuDown = promFailed.includes('cpu')
+  const memDown = promFailed.includes('memory')
+  const podsDown = promFailed.includes('pods')
 
   // Merge actual + forecast for capacity charts
   const cpuFull = useMemo(() => [
@@ -232,6 +237,12 @@ function AnalyticsInner() {
           {error && (
             <span className="flex items-center gap-1.5 px-2.5 py-1 bg-warning/5 border border-warning/20 rounded-xl text-xs text-warning/80">
               <AlertTriangle className="w-3 h-3" /> {error}
+            </span>
+          )}
+          {promFailed.length > 0 && (
+            <span className="flex items-center gap-1.5 px-2.5 py-1 bg-warning/5 border border-warning/20 rounded-xl text-xs text-warning/80"
+              title="These Prometheus queries failed; affected values are shown as —">
+              <AlertTriangle className="w-3 h-3" /> Prometheus data unavailable: {promFailed.join(', ')}
             </span>
           )}
           <button onClick={refresh} disabled={loading}
@@ -337,6 +348,7 @@ function AnalyticsInner() {
                 unit="%"
                 color="#6366f1"
                 threshold={80}
+                unavailable={cpuDown}
               />
               <InfraChart
                 label={`Memory Utilization (${win})`}
@@ -347,6 +359,7 @@ function AnalyticsInner() {
                 unit="%"
                 color="#06b6d4"
                 threshold={85}
+                unavailable={memDown}
               />
             </div>
 
@@ -355,7 +368,7 @@ function AnalyticsInner() {
               <div className="rounded-2xl bg-surface-900 border border-surface-800 p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-sm font-semibold text-white">Pod Count</h3>
-                  <span className="text-xl font-black text-white tabular-nums">{infra.pods.current}</span>
+                  <span className="text-xl font-black text-white tabular-nums">{podsDown ? '\u2014' : infra.pods.current}</span>
                 </div>
                 <ResponsiveContainer width="100%" height={100}>
                   <AreaChart data={infra.pods.history} margin={{ top: 4, right: 8, bottom: 0, left: -10 }}>
@@ -377,18 +390,18 @@ function AnalyticsInner() {
                 <h3 className="text-sm font-semibold text-white mb-3">Infrastructure Health (24h)</h3>
                 <div className="space-y-3">
                   {[
-                    { label: 'CPU Average',       val: `${infra.cpu.avg.toFixed(1)}%`,    ok: infra.cpu.avg < 70 },
-                    { label: 'CPU Peak',           val: `${infra.cpu.peak.toFixed(1)}%`,   ok: infra.cpu.peak < 80 },
-                    { label: 'Memory Average',     val: `${infra.memory.avg.toFixed(1)}%`, ok: infra.memory.avg < 80 },
-                    { label: 'Memory Peak',        val: `${infra.memory.peak.toFixed(1)}%`,ok: infra.memory.peak < 90 },
-                    { label: 'Pod Restarts (24h)', val: `${infra.restarts24h}`,             ok: infra.restarts24h === 0 },
-                    { label: 'Active Pods',        val: `${infra.pods.current}`,            ok: true },
-                  ].map(({ label, val, ok }) => (
+                    { label: 'CPU Average',       val: `${infra.cpu.avg.toFixed(1)}%`,    ok: infra.cpu.avg < 70,  down: cpuDown },
+                    { label: 'CPU Peak',           val: `${infra.cpu.peak.toFixed(1)}%`,   ok: infra.cpu.peak < 80, down: cpuDown },
+                    { label: 'Memory Average',     val: `${infra.memory.avg.toFixed(1)}%`, ok: infra.memory.avg < 80, down: memDown },
+                    { label: 'Memory Peak',        val: `${infra.memory.peak.toFixed(1)}%`,ok: infra.memory.peak < 90, down: memDown },
+                    { label: 'Pod Restarts (24h)', val: `${infra.restarts24h}`,             ok: infra.restarts24h === 0, down: promFailed.includes('restarts') },
+                    { label: 'Active Pods',        val: `${infra.pods.current}`,            ok: true, down: podsDown },
+                  ].map(({ label, val, ok, down }) => (
                     <div key={label} className="flex items-center justify-between">
                       <span className="text-xs text-surface-400">{label}</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-white tabular-nums">{val}</span>
-                        {ok
+                        <span className="text-xs font-medium text-white tabular-nums">{down ? '\u2014' : val}</span>
+                        {down ? null : ok
                           ? <CheckCircle2 className="w-3.5 h-3.5 text-success" />
                           : <AlertTriangle className="w-3.5 h-3.5 text-warning" />}
                       </div>
@@ -494,24 +507,28 @@ function AnalyticsInner() {
           <>
             {/* ETA cards */}
             <div className="grid grid-cols-2 gap-4">
-              <div className={cn('rounded-2xl border p-4', infra.cpu.etaDays !== null ? 'bg-warning/5 border-warning/20' : 'bg-surface-900 border-surface-800')}>
+              <div className={cn('rounded-2xl border p-4', !cpuDown && infra.cpu.etaDays !== null ? 'bg-warning/5 border-warning/20' : 'bg-surface-900 border-surface-800')}>
                 <p className="text-2xs text-surface-500 uppercase tracking-wider mb-1">CPU 80% Saturation ETA</p>
-                <p className={cn('text-2xl font-black', infra.cpu.etaDays !== null ? 'text-warning' : 'text-success')}>
-                  {infra.cpu.etaDays !== null ? `~${infra.cpu.etaDays}d` : 'No risk'}
+                <p className={cn('text-2xl font-black', cpuDown ? 'text-surface-500' : infra.cpu.etaDays !== null ? 'text-warning' : 'text-success')}>
+                  {cpuDown ? '\u2014' : infra.cpu.etaDays !== null ? `~${infra.cpu.etaDays}d` : 'No risk'}
                 </p>
                 <p className="text-xs text-surface-500 mt-1">
-                  {infra.cpu.etaDays !== null
+                  {cpuDown
+                    ? 'Prometheus CPU data unavailable'
+                    : infra.cpu.etaDays !== null
                     ? `Current trend reaches 80% in ~${infra.cpu.etaDays} days`
                     : `CPU at ${infra.cpu.current.toFixed(1)}% · well below saturation`}
                 </p>
               </div>
-              <div className={cn('rounded-2xl border p-4', infra.memory.etaDays !== null ? 'bg-warning/5 border-warning/20' : 'bg-surface-900 border-surface-800')}>
+              <div className={cn('rounded-2xl border p-4', !memDown && infra.memory.etaDays !== null ? 'bg-warning/5 border-warning/20' : 'bg-surface-900 border-surface-800')}>
                 <p className="text-2xs text-surface-500 uppercase tracking-wider mb-1">Memory 80% Saturation ETA</p>
-                <p className={cn('text-2xl font-black', infra.memory.etaDays !== null ? 'text-warning' : 'text-success')}>
-                  {infra.memory.etaDays !== null ? `~${infra.memory.etaDays}d` : 'No risk'}
+                <p className={cn('text-2xl font-black', memDown ? 'text-surface-500' : infra.memory.etaDays !== null ? 'text-warning' : 'text-success')}>
+                  {memDown ? '\u2014' : infra.memory.etaDays !== null ? `~${infra.memory.etaDays}d` : 'No risk'}
                 </p>
                 <p className="text-xs text-surface-500 mt-1">
-                  {infra.memory.etaDays !== null
+                  {memDown
+                    ? 'Prometheus memory data unavailable'
+                    : infra.memory.etaDays !== null
                     ? `Current trend reaches 80% in ~${infra.memory.etaDays} days`
                     : `Memory at ${infra.memory.current.toFixed(1)}% · well below saturation`}
                 </p>
@@ -906,22 +923,23 @@ function SloCard({ svc, idx, onRefresh }: { svc: SlaService; idx: number; onRefr
   )
 }
 
-function InfraChart({ label, history, current, avg, peak, unit, color, threshold }: {
+function InfraChart({ label, history, current, avg, peak, unit, color, threshold, unavailable = false }: {
   label: string; history: TsPoint[]; current: number; avg: number; peak: number
-  unit: string; color: string; threshold: number
+  unit: string; color: string; threshold: number; unavailable?: boolean
 }) {
   const spanMs = history.length >= 2 ? history[history.length - 1]!.ts - history[0]!.ts : 0
   const xFmt = spanMs > 2 * 24 * 3600 * 1000
     ? (v: number) => format(new Date(v), 'MMM d')
     : (v: number) => format(new Date(v), 'HH:mm')
+  const fmtVal = (v: number) => unavailable ? '\u2014' : `${v.toFixed(1)}${unit}`
   return (
     <div className="rounded-2xl bg-surface-900 border border-surface-800 p-4">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-sm font-semibold text-white">{label}</h3>
         <div className="flex items-center gap-3 text-2xs text-surface-500">
-          <span>Now: <span className="text-white font-bold">{current.toFixed(1)}{unit}</span></span>
-          <span>Avg: <span className="text-surface-300">{avg.toFixed(1)}{unit}</span></span>
-          <span>Peak: <span className={peak >= threshold ? 'text-warning' : 'text-surface-300'}>{peak.toFixed(1)}{unit}</span></span>
+          <span>Now: <span className="text-white font-bold">{fmtVal(current)}</span></span>
+          <span>Avg: <span className="text-surface-300">{fmtVal(avg)}</span></span>
+          <span>Peak: <span className={!unavailable && peak >= threshold ? 'text-warning' : 'text-surface-300'}>{fmtVal(peak)}</span></span>
         </div>
       </div>
       <ResponsiveContainer width="100%" height={130}>

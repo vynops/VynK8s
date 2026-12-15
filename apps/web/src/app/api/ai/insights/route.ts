@@ -7,7 +7,6 @@ import { teamsPayload } from '@/lib/notify'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 
 const SLACK = (process.env.SLACK_WEBHOOK_URL      ?? '')
-const PD_KEY= (process.env.PAGERDUTY_ROUTING_KEY  ?? '')
 
 // Crash-loop self-heal is capped per workload: a restart that does not fix it needs a human.
 const HEAL_LOG = join(process.cwd(), 'data', 'autoheal.log.jsonl')
@@ -51,23 +50,6 @@ async function slackNotify(url: string, text: string, fields?: { title: string; 
   }
   try {
     await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blocks }), signal: AbortSignal.timeout(K8S_TIMEOUT_MS) })
-  } catch { /* non-critical */ }
-}
-
-async function pdNotify(summary: string, severity: 'critical' | 'error' | 'warning' | 'info' = 'critical') {
-  if (!PD_KEY) return
-  try {
-    await fetch('https://events.pagerduty.com/v2/enqueue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        routing_key:  PD_KEY,
-        event_action: 'trigger',
-        dedup_key:    `vynk8s-${Date.now()}`,
-        payload: { summary, severity, source: 'VynK8s Insights' },
-      }),
-      signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
-    })
   } catch { /* non-critical */ }
 }
 
@@ -403,10 +385,10 @@ export async function GET() {
     }
   }
 
-  // ?? Slack + PagerDuty notifications (dedup + routing + delivery log) ???
+  // ── Slack + Teams notifications (dedup + routing + delivery log) ──
   const on      = rtCfg.notify_on ?? {}
   const cooldownMs = (rtCfg.notify_cooldown_minutes ?? 30) * 60_000
-  const routing    = rtCfg.alert_routing ?? { critical: ['pagerduty', 'slack'], warning: ['slack'], info: ['slack'] }
+  const routing    = rtCfg.alert_routing ?? { critical: ['slack', 'teams'], warning: ['slack'], info: ['slack'] }
 
   const slackUrl = rtCfg.slack_webhook_url || SLACK
   const teamsUrl = rtCfg.teams_webhook_url || process.env.TEAMS_WEBHOOK_URL || ''
@@ -426,7 +408,6 @@ export async function GET() {
     let ok = true
     try {
       if (channels.includes('slack') && chanOn('slack'))         { await slackNotify(slackUrl, slackText, fields); fired.push('slack') }
-      if (channels.includes('pagerduty') && chanOn('pagerduty')) { await pdNotify(pdSummary, severity);  fired.push('pagerduty') }
       if (channels.includes('teams') && chanOn('teams') && teamsUrl.startsWith('https://')) {
         const detail = [pdSummary, ...(fields ?? []).map(f => `${f.title}: ${f.value}`)].join('\n')
         const r = await fetch(teamsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(teamsPayload(`VynK8s - ${eventKey.replace(/_/g, ' ')} (${severity})`, detail)), signal: AbortSignal.timeout(K8S_TIMEOUT_MS) })

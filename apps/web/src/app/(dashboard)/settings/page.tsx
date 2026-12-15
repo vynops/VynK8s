@@ -642,7 +642,6 @@ function NotificationsTab() {
         slack_webhook_url:     cfg.slack_webhook_url     ?? '',
         teams_webhook_url:     cfg.teams_webhook_url     ?? '',
         alertmanager_url:      cfg.alertmanager_url      ?? '',
-        pagerduty_routing_key: cfg.pagerduty_routing_key ?? '',
         alert_email:           cfg.alert_email           ?? '',
         alert_webhook_url:     cfg.alert_webhook_url     ?? '',
         smtp_host:             cfg.smtp_host             ?? '',
@@ -702,8 +701,7 @@ function NotificationsTab() {
       const r = await fetch('/api/settings/test', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
-          ch.testAction === 'pagerduty' ? { action: 'pagerduty', routingKey: url }
-          : ch.testAction === 'email'  ? {
+          ch.testAction === 'email'  ? {
               action: 'email', email: url,
               // Pass SMTP config from current form so test works before saving
               smtpHost: values['smtp_host'] ?? '',

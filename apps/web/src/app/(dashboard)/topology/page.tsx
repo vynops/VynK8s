@@ -16,14 +16,18 @@ import { formatDistanceToNow } from 'date-fns'
 // ── Types ─────────────────────────────────────────────────────────────────
 interface TopoNode {
   id: string; label: string; type: string
+  resource?: 'Service' | 'Ingress'; hosts?: string[]; note?: string
   status: 'healthy' | 'degraded' | 'critical'
   namespace: string; podCount: number; readyPods: number
   txKbps: number; rxKbps: number; restarts24h: number; cpuCores: number
   x: number; y: number
 }
 interface TopoEdge {
-  id: string; source: string; target: string
-  txKbps: number; errorRate: number; protocol: string
+  id: string; source: string; target: string; protocol: string
+  // 'declared' = Ingress routing rule; 'observed' = call seen in Jaeger traces (last hour)
+  kind?: 'ingress' | 'trace'; confidence?: 'declared' | 'observed'
+  detail?: string; callCount?: number
+  txKbps?: number; errorRate?: number
 }
 interface TopoData {
   topology: { nodes: TopoNode[]; edges: TopoEdge[]; updatedAt: string }
@@ -31,11 +35,33 @@ interface TopoData {
     healthy: number; degraded: number; critical: number
     totalTxKbps: number; totalRxKbps: number; namespaces: string[]
   }
+  edgeSources?: { ingress: number; trace: number; jaegerAvailable: boolean; tracedDependencies: number; unmatchedDependencies: number }
+}
+interface IncAlert { labels?: Record<string, string> }
+interface IncDoc {
+  id: string; title: string; severity: string; state: string; service?: string
+  alerts?: IncAlert[]; affectedServices?: string[]
 }
 
 const EMPTY: TopoData = {
   topology: { nodes: [], edges: [], updatedAt: '' },
   summary: { healthy: 0, degraded: 0, critical: 0, totalTxKbps: 0, totalRxKbps: 0, namespaces: [] },
+}
+const SEV_RANK: Record<string, number> = { critical: 3, high: 2, medium: 1, low: 0 }
+
+/** How an incident relates to a node: by alert labels / service name ('direct') or only by namespace. */
+function incidentTouches(inc: IncDoc, node: TopoNode): 'direct' | 'namespace' | null {
+  const label = node.label.toLowerCase()
+  const svc = (inc.service ?? '').toLowerCase()
+  const direct = (inc.alerts ?? []).some(a => {
+    const l = a.labels ?? {}
+    if (l.namespace && l.namespace !== node.namespace) return false
+    if ([l.service, l.deployment, l.statefulset, l.daemonset, l.app].some(v => v && v.toLowerCase() === label)) return true
+    const pod = (l.pod ?? '').toLowerCase()
+    return !!pod && (pod === label || pod.startsWith(`${label}-`))
+  }) || svc === label || (inc.affectedServices ?? []).some(s => s.toLowerCase() === label)
+  if (direct) return 'direct'
+  return inc.service === node.namespace ? 'namespace' : null
 }
 
 // ── Visual constants ───────────────────────────────────────────────────────
@@ -126,12 +152,22 @@ function bezier(x1: number, y1: number, x2: number, y2: number) {
 // ── Main page ──────────────────────────────────────────────────────────────
 export default function TopologyPage() {
   const router = useRouter()
-  const { activeCluster, incidents } = useDashboardStore()
+  const { activeCluster } = useDashboardStore()
   const { data, isLive, refresh, loading, error } = useLiveData<TopoData>(
     '/api/k8s/topology', EMPTY, undefined, 30_000,
   )
-  const { topology, summary } = data
+  const { data: incData } = useLiveData<{ incidents: IncDoc[] }>(
+    '/api/incidents', { incidents: [] }, undefined, 30_000,
+  )
+  const { topology, summary, edgeSources } = data
   const { nodes, edges } = topology
+  const openIncidents = useMemo(
+    () => (incData.incidents ?? [])
+      .filter(i => i.state !== 'resolved')
+      .sort((a, b) => (SEV_RANK[b.severity] ?? 0) - (SEV_RANK[a.severity] ?? 0)),
+    [incData.incidents],
+  )
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null)
 
   // ── Local state ───────────────────────────────────────────────────────────
   const [search, setSearch]             = useState('')
@@ -243,6 +279,44 @@ export default function TopologyPage() {
 
   const zoomPct = Math.round(960 / vb.w * 100)
 
+  // ── Incident overlay + blast radius ───────────────────────────────────────
+  // direct: nodes the incident's alerts point at. impacted: callers that depend on them,
+  // found by walking real edges backwards (a caller of a failing service may be affected).
+  const incidentOverlay = useMemo(() => {
+    const perNode = new Map<string, { count: number; sev: number }>()
+    const nsIncidents = new Map<string, number>()
+    const directById = new Map<string, Set<string>>()
+    for (const inc of openIncidents) {
+      const direct = new Set<string>()
+      for (const n of nodes) if (incidentTouches(inc, n) === 'direct') direct.add(n.id)
+      directById.set(inc.id, direct)
+      for (const id of direct) {
+        const cur = perNode.get(id) ?? { count: 0, sev: -1 }
+        perNode.set(id, { count: cur.count + 1, sev: Math.max(cur.sev, SEV_RANK[inc.severity] ?? 0) })
+      }
+      if (direct.size === 0 && inc.service) nsIncidents.set(inc.service, (nsIncidents.get(inc.service) ?? 0) + 1)
+    }
+    return { perNode, nsIncidents, directById }
+  }, [openIncidents, nodes])
+
+  const incidentFocus = useMemo(() => {
+    if (!selectedIncidentId) return null
+    const inc = openIncidents.find(i => i.id === selectedIncidentId)
+    if (!inc) return null
+    const direct = new Set(incidentOverlay.directById.get(inc.id) ?? [])
+    const scope = new Set(direct)
+    if (direct.size === 0) for (const n of nodes) if (incidentTouches(inc, n) === 'namespace') scope.add(n.id)
+    const impacted = new Set<string>()
+    const queue = [...scope]
+    while (queue.length) {
+      const id = queue.pop()!
+      for (const e of edges) {
+        if (e.target === id && !scope.has(e.source) && !impacted.has(e.source)) { impacted.add(e.source); queue.push(e.source) }
+      }
+    }
+    return { inc, direct, scope, impacted }
+  }, [selectedIncidentId, openIncidents, incidentOverlay, nodes, edges])
+
   return (
     <div className="flex flex-col h-full">
 
@@ -253,7 +327,7 @@ export default function TopologyPage() {
             <Network className="w-5 h-5 text-brand-400" /> Service Topology
           </h1>
           <p className="text-xs text-surface-500 mt-0.5">
-            {activeCluster && <><span className="text-surface-300 font-medium">{activeCluster.name ?? activeCluster.displayName}</span>{' · '}</>}{nodes.length} services · {edges.length} connections · {allNs.length} {allNs.length === 1 ? 'namespace' : 'namespaces'}
+            {activeCluster && <><span className="text-surface-300 font-medium">{activeCluster.name ?? activeCluster.displayName}</span>{' · '}</>}{nodes.length} services &amp; ingresses · {edges.length} {edges.length === 1 ? 'dependency' : 'dependencies'}{edgeSources ? ` (${edgeSources.ingress} declared · ${edgeSources.trace} observed)` : ''} · {allNs.length} {allNs.length === 1 ? 'namespace' : 'namespaces'}
             {nodes.length > 0 && ' · real K8s data'}
             {topology.updatedAt && nodes.length > 0 && (
               <> &middot; updated {formatDistanceToNow(new Date(topology.updatedAt), { addSuffix: true })}</>
@@ -356,6 +430,32 @@ export default function TopologyPage() {
           </div>
 
           <div>
+            <p className="text-2xs text-surface-500 uppercase tracking-wider font-semibold mb-2">
+              Open Incidents{openIncidents.length > 0 ? ` (${openIncidents.length})` : ''}
+            </p>
+            {openIncidents.length === 0 ? (
+              <p className="text-2xs text-surface-600 px-2">None</p>
+            ) : (
+              <div className="space-y-1">
+                {openIncidents.slice(0, 8).map(inc => {
+                  const active = selectedIncidentId === inc.id
+                  return (
+                    <button key={inc.id} onClick={() => setSelectedIncidentId(active ? null : inc.id)}
+                      title="Highlight affected services and the callers that may be impacted"
+                      className={cn('w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-left text-2xs transition-all',
+                        active ? 'bg-danger/15 text-white ring-1 ring-danger/40' : 'text-surface-400 hover:bg-surface-900 hover:text-surface-200')}>
+                      <span className={cn('w-1.5 h-1.5 rounded-full flex-shrink-0',
+                        inc.severity === 'critical' ? 'bg-danger' : inc.severity === 'high' ? 'bg-orange-400' : 'bg-warning')} />
+                      <span className="truncate">{inc.title}</span>
+                    </button>
+                  )
+                })}
+                {openIncidents.length > 8 && <p className="text-2xs text-surface-600 px-2">+{openIncidents.length - 8} more</p>}
+              </div>
+            )}
+          </div>
+
+          <div>
             <p className="text-2xs text-surface-500 uppercase tracking-wider font-semibold mb-2">Node Types</p>
             <div className="space-y-1.5">
               {Object.entries({ gateway: 'Gateway / Ingress', service: 'Service', database: 'Database', queue: 'Queue' }).map(([t, lbl]) => (
@@ -364,6 +464,20 @@ export default function TopologyPage() {
                   {lbl}
                 </div>
               ))}
+            </div>
+          </div>
+
+          <div>
+            <p className="text-2xs text-surface-500 uppercase tracking-wider font-semibold mb-2">Connections</p>
+            <div className="space-y-1.5 text-xs text-surface-400">
+              <div className="flex items-center gap-2">
+                <svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#64748b" strokeWidth="1.5" /></svg>
+                Declared (Ingress rule)
+              </div>
+              <div className="flex items-center gap-2">
+                <svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#818cf8" strokeWidth="2.5" /></svg>
+                Observed (Jaeger, 1h)
+              </div>
             </div>
           </div>
 
@@ -432,14 +546,16 @@ export default function TopologyPage() {
             <rect x="-2000" y="-2000" width="6000" height="6000" fill="url(#tgrid)" />
 
             {/* Namespace group boxes */}
-            {Object.entries(nsBBoxes).map(([ns, bb]) => (
+            {Object.entries(nsBBoxes).map(([ns, bb]) => {
+              const nsInc = incidentOverlay.nsIncidents.get(ns) ?? 0
+              return (
               <g key={`ns-${ns}`}>
                 <rect
                   x={bb.minX} y={bb.minY}
                   width={bb.maxX - bb.minX} height={bb.maxY - bb.minY}
                   rx="14"
                   fill={nsColorMap[ns] + '09'}
-                  stroke={nsColorMap[ns] + '30'} strokeWidth="1.5"
+                  stroke={nsInc > 0 ? '#ef444480' : nsColorMap[ns] + '30'} strokeWidth="1.5"
                   strokeDasharray="8 4"
                 />
                 <text x={bb.minX + 14} y={bb.minY + 20}
@@ -447,57 +563,47 @@ export default function TopologyPage() {
                   fontFamily="'JetBrains Mono', monospace">
                   {ns}
                 </text>
+                {nsInc > 0 && (
+                  <text x={bb.maxX - 12} y={bb.minY + 20} textAnchor="end" fill="#ef4444" fontSize="10" fontWeight="700">
+                    {`⚠ ${nsInc} incident${nsInc > 1 ? 's' : ''}`}
+                  </text>
+                )}
               </g>
-            ))}
+              )
+            })}
 
             {/* Edges */}
             {visibleEdges.map(edge => {
               const src = visibleNodes.find(n => n.id === edge.source)
               const tgt = visibleNodes.find(n => n.id === edge.target)
               if (!src || !tgt) return null
-              const isErr = edge.errorRate > 5
-              const isAct = edge.txKbps > 0.5
-              const col   = isErr ? '#ef4444' : isAct ? '#6366f1' : '#334155'
-              const mid   = isErr ? 'arr-e'   : isAct ? 'arr-a'   : 'arr'
+              const observed = edge.confidence === 'observed'
+              const inFocus = !incidentFocus || (
+                (incidentFocus.scope.has(edge.source) || incidentFocus.impacted.has(edge.source)) &&
+                (incidentFocus.scope.has(edge.target) || incidentFocus.impacted.has(edge.target)))
+              const col   = observed ? '#818cf8' : '#64748b'
+              const mid   = observed ? 'arr-a'   : 'arr'
+              const width = observed ? Math.min(4, 1.5 + Math.log10(Math.max(1, edge.callCount ?? 1)) * 0.6) : 1.5
               const d     = bezier(src.x, src.y, tgt.x, tgt.y)
+              const label = observed ? `${(edge.callCount ?? 0).toLocaleString()} calls/1h` : 'Ingress'
               return (
-                <g key={edge.id}>
+                <g key={edge.id} opacity={inFocus ? 1 : 0.12}>
                   <path d={d} fill="none" stroke="transparent" strokeWidth="10"
                     onMouseEnter={e => setHoveredEdge({ edge, mx: e.clientX, my: e.clientY })}
                     onMouseMove={e => setHoveredEdge(h => h ? { ...h, mx: e.clientX, my: e.clientY } : null)}
                     onMouseLeave={() => setHoveredEdge(null)}
                   />
-                  {(isAct || isErr) && <path d={d} fill="none" stroke={col} strokeWidth="6" opacity="0.07" />}
                   <path
                     id={`ep-${edge.id}`} d={d} fill="none"
-                    stroke={col}
-                    strokeWidth={isAct || isErr ? 2 : 1.5}
-                    strokeDasharray={isAct ? '7 5' : undefined}
-                    className={isAct ? (isErr ? 'eff' : 'ef') : undefined}
+                    stroke={col} strokeWidth={width}
                     markerEnd={`url(#${mid})`}
-                    opacity={isAct || isErr ? 0.9 : 0.45}
+                    opacity={observed ? 0.9 : 0.6}
                   />
-                  {isAct && (
-                    <circle r="3.5" fill={isErr ? '#ef4444' : '#818cf8'} opacity="0.9">
-                      <animateMotion dur={isErr ? '0.8s' : '1.6s'} repeatCount="indefinite">
-                        <mpath href={`#ep-${edge.id}`} />
-                      </animateMotion>
-                    </circle>
-                  )}
-                  {isAct ? (
-                    <text fontSize="8.5" fill={col} opacity="0.85" fontFamily="'JetBrains Mono', monospace">
-                      <textPath href={`#ep-${edge.id}`} startOffset="50%" textAnchor="middle">
-                        {edge.txKbps > 0.1 ? `${edge.txKbps.toFixed(1)} KB/s` : ''}
-                        {edge.errorRate > 0 ? `  ${edge.errorRate}% err` : ''}
-                      </textPath>
-                    </text>
-                  ) : (
-                    <text fontSize="8" fill="#475569" opacity="0.55" fontFamily="sans-serif">
-                      <textPath href={`#ep-${edge.id}`} startOffset="50%" textAnchor="middle">
-                        {edge.protocol}
-                      </textPath>
-                    </text>
-                  )}
+                  <text fontSize="8" fill={col} opacity="0.8" fontFamily="'JetBrains Mono', monospace">
+                    <textPath href={`#ep-${edge.id}`} startOffset="50%" textAnchor="middle">
+                      {label}
+                    </textPath>
+                  </text>
                 </g>
               )
             })}
@@ -507,7 +613,11 @@ export default function TopologyPage() {
               const sc  = STATUS_CLR[node.status] ?? STATUS_CLR.unknown
               const tc  = TYPE_CLR[node.type]     ?? TYPE_CLR.service
               const sel = selectedNode?.id === node.id
-              const hi  = !highlightId || node.id === highlightId
+              const inFocus = !incidentFocus || incidentFocus.scope.has(node.id) || incidentFocus.impacted.has(node.id)
+              const hi  = (!highlightId || node.id === highlightId) && inFocus
+              const isDirect   = incidentFocus?.direct.has(node.id) ?? false
+              const isImpacted = incidentFocus?.impacted.has(node.id) ?? false
+              const inc = incidentOverlay.perNode.get(node.id)
               return (
                 <g
                   key={node.id}
@@ -523,6 +633,8 @@ export default function TopologyPage() {
                       <animate attributeName="opacity" values="0.5;0;0.5"  dur="2s" repeatCount="indefinite" />
                     </circle>
                   )}
+                  {isDirect && <circle r="30" fill="none" stroke="#ef4444" strokeWidth="2.5" opacity="0.8" />}
+                  {isImpacted && <circle r="30" fill="none" stroke="#f59e0b" strokeWidth="2" strokeDasharray="5 4" opacity="0.9" />}
                   {sel && <circle r="30" fill="none" stroke="#06b6d4" strokeWidth="2.5" opacity="0.4" filter="url(#glow-s)" />}
                   <circle r="22" fill={tc + '18'} stroke={tc} strokeWidth="1" opacity="0.7" />
                   <circle r="20" fill="#0c1425" stroke={sel ? '#06b6d4' : sc} strokeWidth={sel ? 2.5 : 2} />
@@ -543,6 +655,12 @@ export default function TopologyPage() {
                       <text textAnchor="middle" dy="3.5" fill="white" fontSize="8" fontWeight="800">!</text>
                     </g>
                   )}
+                  {inc && (
+                    <g transform="translate(17,14)">
+                      <circle r="8" fill={inc.sev >= 3 ? '#ef4444' : inc.sev === 2 ? '#fb923c' : '#f59e0b'} stroke="#0c1425" strokeWidth="1.5" />
+                      <text textAnchor="middle" dy="3" fill="white" fontSize="8" fontWeight="800">{inc.count}</text>
+                    </g>
+                  )}
                   {node.txKbps > 0 && (
                     <text textAnchor="middle" y="46" fill="#6366f1" fontSize="8"
                       fontFamily="monospace" opacity="0.8">
@@ -557,21 +675,47 @@ export default function TopologyPage() {
           {hoveredEdge && (() => {
               const srcNode = visibleNodes.find(n => n.id === hoveredEdge.edge.source)
               const tgtNode = visibleNodes.find(n => n.id === hoveredEdge.edge.target)
+              const e = hoveredEdge.edge
               return (
                 <div className="fixed z-50 pointer-events-none bg-surface-900 border border-surface-700 rounded-xl px-3 py-2 shadow-xl text-xs space-y-1"
                   style={{ left: hoveredEdge.mx + 14, top: hoveredEdge.my - 14 }}>
-                  <p className="text-white font-mono font-medium truncate max-w-[200px]">
+                  <p className="text-white font-mono font-medium truncate max-w-[240px]">
                     {srcNode?.label ?? '?'} &rarr; {tgtNode?.label ?? '?'}
                   </p>
                   <div className="flex items-center gap-3 text-surface-400">
-                    <span className="px-1.5 py-0.5 bg-surface-800 rounded text-2xs font-mono">{hoveredEdge.edge.protocol}</span>
-                    {hoveredEdge.edge.txKbps > 0 && <span className="text-brand-400">{hoveredEdge.edge.txKbps.toFixed(1)} KB/s</span>}
-                    {hoveredEdge.edge.errorRate > 0 && <span className="text-danger">{hoveredEdge.edge.errorRate}% err</span>}
-                    {hoveredEdge.edge.txKbps === 0 && hoveredEdge.edge.errorRate === 0 && <span>No traffic</span>}
+                    <span className={cn('px-1.5 py-0.5 rounded text-2xs font-mono',
+                      e.confidence === 'observed' ? 'bg-brand-500/15 text-brand-300' : 'bg-surface-800')}>
+                      {e.confidence === 'observed' ? 'observed (trace)' : 'declared (Ingress)'}
+                    </span>
+                    {e.confidence === 'observed' && <span className="text-brand-400">{(e.callCount ?? 0).toLocaleString()} calls / 1h</span>}
                   </div>
+                  {e.detail && <p className="text-2xs text-surface-500 font-mono max-w-[240px] break-words">{e.detail}</p>}
                 </div>
               )
             })()}
+          {nodes.length > 0 && edgeSources && edgeSources.trace === 0 && (
+            <div className="absolute left-3 bottom-3 max-w-sm px-3 py-2 rounded-xl bg-surface-900/90 border border-surface-700 text-2xs text-surface-400">
+              <span className="text-warning font-semibold">No observed service-to-service calls. </span>
+              {edgeSources.jaegerAvailable
+                ? 'Jaeger has no dependency data for the last hour, so only Ingress routes are drawn. Send traces from your services to see real call paths.'
+                : 'Jaeger is not reachable, so only Ingress routes are drawn. Set the Jaeger URL in cluster settings to see real call paths.'}
+            </div>
+          )}
+          {incidentFocus && (
+            <div className="absolute right-3 top-3 max-w-xs px-3 py-2 rounded-xl bg-surface-900/95 border border-danger/30 text-2xs text-surface-300 space-y-1">
+              <p className="text-white font-semibold truncate">{incidentFocus.inc.title}</p>
+              <p>
+                <span className="text-danger">{incidentFocus.direct.size || 'No'} affected</span>
+                {incidentFocus.direct.size === 0 && ' service matched; showing the namespace'}
+                {' · '}
+                <span className="text-warning">{incidentFocus.impacted.size} caller{incidentFocus.impacted.size === 1 ? '' : 's'} possibly impacted</span>
+              </p>
+              <div className="flex gap-3">
+                <button onClick={() => router.push(`/incidents/${incidentFocus.inc.id}`)} className="text-brand-400 hover:text-brand-300">Open incident</button>
+                <button onClick={() => setSelectedIncidentId(null)} className="text-surface-500 hover:text-white">Clear</button>
+              </div>
+            </div>
+          )}
           {nodes.length === 0 && !loading && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
               <div className="text-center">
@@ -622,13 +766,13 @@ export default function TopologyPage() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 mb-4">
-                  {[
+                  {(selectedNode.resource === 'Ingress' ? [] : [
                     { label: 'Pods',         value: `${selectedNode.readyPods}/${selectedNode.podCount}`, warn: selectedNode.readyPods < selectedNode.podCount },
                     { label: 'Restarts 24h', value: String(selectedNode.restarts24h), warn: selectedNode.restarts24h > 0 },
                     { label: 'TX',           value: `${selectedNode.txKbps} KB/s`,  warn: false },
                     { label: 'RX',           value: `${selectedNode.rxKbps} KB/s`,  warn: false },
                     { label: 'CPU',          value: `${(selectedNode.cpuCores * 1000).toFixed(0)}m`, warn: selectedNode.cpuCores > 0.5 },
-                  ].map(m => (
+                  ] as { label: string; value: string; warn: boolean }[]).map(m => (
                     <div key={m.label} className="bg-surface-900 border border-surface-800 rounded-xl p-2.5">
                       <p className="text-2xs text-surface-500 mb-0.5">{m.label}</p>
                       <p className={cn('text-sm font-bold tabular-nums', m.warn ? 'text-warning' : 'text-white')}>
@@ -638,15 +782,19 @@ export default function TopologyPage() {
                   ))}
                 </div>
 
+                {selectedNode.resource === 'Ingress' && (
+                  <div className="mb-4 space-y-1.5">
+                    <p className="text-2xs text-surface-500 uppercase tracking-wider font-semibold">Ingress hosts</p>
+                    <p className="text-2xs text-surface-300 font-mono break-words">
+                      {selectedNode.hosts && selectedNode.hosts.length > 0 ? selectedNode.hosts.join(', ') : 'No host rules (default backend only)'}
+                    </p>
+                    {selectedNode.note && <p className="text-2xs text-warning">{selectedNode.note}</p>}
+                  </div>
+                )}
+
                 {/* ── Active incidents for this service ── */}
                 {(() => {
-                  const nodeIncidents = incidents.filter(i =>
-                    i.state !== 'resolved' &&
-                    (i.service === selectedNode.label ||
-                     i.affectedServices?.includes(selectedNode.label) ||
-                     i.service?.toLowerCase().includes(selectedNode.label.toLowerCase()) ||
-                     selectedNode.label.toLowerCase().includes(i.service?.toLowerCase() ?? '__'))
-                  )
+                  const nodeIncidents = openIncidents.filter(i => incidentTouches(i, selectedNode) !== null)
                   if (nodeIncidents.length === 0) return null
                   return (
                     <div className="mb-4">
@@ -696,10 +844,9 @@ export default function TopologyPage() {
                             <span className="text-white truncate font-mono text-2xs group-hover:text-brand-300 transition-colors">
                               {peer.label}
                             </span>
-                            <span className="ml-auto text-2xs text-surface-500 flex-shrink-0">{e.protocol}</span>
-                            {e.txKbps > 0 && (
-                              <span className="text-2xs text-brand-400 flex-shrink-0 font-mono">{e.txKbps}KB/s</span>
-                            )}
+                            <span className="ml-auto text-2xs text-surface-500 flex-shrink-0">
+                              {e.confidence === 'observed' ? `${(e.callCount ?? 0).toLocaleString()} calls/1h` : 'Ingress'}
+                            </span>
                           </button>
                         )
                       })}

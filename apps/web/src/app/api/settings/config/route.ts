@@ -10,7 +10,7 @@ import {
 } from '@/app/api/settings/config/shared'
 
 // Fields whose full value must be masked in GET responses
-const SECRET_FIELDS = new Set(['groq_api_key', 'ai_api_key', 'pagerduty_routing_key', 'smtp_pass'])
+const SECRET_FIELDS = new Set(['groq_api_key', 'ai_api_key', 'smtp_pass'])
 const SENTINEL      = '__UNCHANGED__'
 const GROQ_DEFAULT_MODEL = 'openai/gpt-oss-120b'
 const RETIRED_GROQ_MODELS = new Set(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768', 'gemma2-9b-it'])
@@ -41,7 +41,6 @@ export async function GET(req: Request) {
     slack_webhook_url:       stored.slack_webhook_url       ?? process.env.SLACK_WEBHOOK_URL       ?? '',
     teams_webhook_url:       stored.teams_webhook_url       ?? process.env.TEAMS_WEBHOOK_URL       ?? '',
     alertmanager_url:        stored.alertmanager_url        ?? process.env.ALERTMANAGER_URL        ?? '',
-    pagerduty_routing_key:   stored.pagerduty_routing_key   ?? process.env.PAGERDUTY_ROUTING_KEY   ?? '',
     alert_email:             stored.alert_email             ?? process.env.ALERT_EMAIL             ?? '',
     alert_webhook_url:       stored.alert_webhook_url       ?? process.env.ALERT_WEBHOOK_URL       ?? '',
     groq_api_key:            stored.groq_api_key            ?? process.env.GROQ_API_KEY            ?? '',
@@ -88,7 +87,6 @@ const configBodySchema = z.object({
   slack_webhook_url:       z.string().max(500).optional(),
   teams_webhook_url:       z.string().max(500).optional(),
   alertmanager_url:        z.string().max(500).optional(),
-  pagerduty_routing_key:   z.string().max(64).optional(),
   alert_email:             z.string().max(255).optional(),
   alert_webhook_url:       z.string().max(500).optional(),
   groq_api_key:            z.string().max(200).optional(),
@@ -132,7 +130,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Forbidden — admin role required' }, { status: 403 })
   }
 
-  const body: Partial<RuntimeConfig> = await req.json()
+  const body: Partial<RuntimeConfig> = await req.json().catch(() => null)
 
   const parseResult = configBodySchema.safeParse(body)
   if (!parseResult.success) {
@@ -145,7 +143,7 @@ export async function POST(req: Request) {
   const updated: RuntimeConfig = { ...existing }
 
   const fields: (keyof RuntimeConfig)[] = [
-    'slack_webhook_url', 'teams_webhook_url', 'alertmanager_url', 'pagerduty_routing_key',
+    'slack_webhook_url', 'teams_webhook_url', 'alertmanager_url',
     'alert_email', 'alert_webhook_url', 'groq_api_key', 'groq_model',
     'ai_provider', 'ai_api_key', 'ai_model', 'ai_base_url',
   ]

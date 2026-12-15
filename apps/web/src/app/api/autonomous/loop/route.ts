@@ -12,6 +12,7 @@ import {
 } from '@/lib/autonomousLearning'
 import { resolveK8sUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { hasInternalSecret, internalFetch } from '@/lib/internal'
+import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
 
 const SLACK = (process.env.SLACK_WEBHOOK_URL ?? '')
 
@@ -50,7 +51,7 @@ interface AutonomousAction {
   namespace:   string
   confidence:  number
   dryRun:      boolean
-  result:      'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable'
+  result:      'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable' | 'blocked'
   error?:      string
   patternKey?: string
   workloadKind?: WorkloadKind
@@ -406,6 +407,15 @@ async function runLoop(req: Request) {
       result: 'dry_run', patternKey,
     }
 
+    const namespacePolicy = checkNamespaceMutation(namespace)
+    if (!namespacePolicy.ok) {
+      entry.result = 'blocked'
+      entry.error = namespacePolicy.error
+      appendLog(entry)
+      actions.push(entry)
+      continue
+    }
+
     if (dryRun) {
       dryRunSeen.set(cooldownKey, Date.now())
       const wl = await resolveWorkload(rawName, namespace)
@@ -435,6 +445,14 @@ async function runLoop(req: Request) {
           const dep = await k8sGet(workloadPath(wl.kind, deployName, namespace))
           const currentReplicas: number = dep?.spec?.replicas ?? 1
           const targetReplicas = parseTargetReplicas(ins, currentReplicas)
+          const scalePolicy = checkReplicaScale(namespace, targetReplicas)
+          if (!scalePolicy.ok) {
+            entry.result = 'blocked'
+            entry.error = scalePolicy.error
+            appendLog(entry)
+            actions.push(entry)
+            continue
+          }
           await scaleWorkload(wl.kind, deployName, namespace, targetReplicas)
           ;(entry as any).targetReplicas = targetReplicas
           entry.insight = `${entry.insight} (${currentReplicas}?${targetReplicas} replicas)`
@@ -500,6 +518,13 @@ async function runLoop(req: Request) {
           confidence: 100, dryRun, result: 'dry_run',
         }
 
+        const namespacePolicy = checkNamespaceMutation(namespace)
+        if (!namespacePolicy.ok) {
+          entry.result = 'blocked'
+          entry.error = namespacePolicy.error
+          appendLog(entry); actions.push(entry); continue
+        }
+
         if (dryRun) {
           appendLog(entry); actions.push(entry); continue
         }
@@ -546,6 +571,7 @@ async function runLoop(req: Request) {
     actionsOk:          actions.filter(a => a.result === 'ok').length,
     actionsDryRun:      actions.filter(a => a.result === 'dry_run').length,
     actionsCooldown:    actions.filter(a => a.result === 'skipped_cooldown').length,
+    actionsBlocked:     actions.filter(a => a.result === 'blocked').length,
     actionsFailed:      actions.filter(a => a.result === 'failed' || a.result === 'unresolvable').length,
     verificationsRun:   verification.count,
     verificationResult: verification,

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { resolveK8sUrl, resolvePromUrl } from '@/lib/cluster'
 import { assertOperator, getSessionUserId } from '@/lib/rbac'
 import { appendAuditLog } from '@/app/api/settings/config/shared'
+import { checkReplicaScale } from '@/lib/k8s-write-policy'
 
 
 // PATCH scale
@@ -16,8 +17,8 @@ export async function PATCH(
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
   const { replicas } = await req.json().catch(() => ({}))
-  if (typeof replicas !== 'number' || !Number.isInteger(replicas) || replicas < 0 || replicas > 1000)
-    return NextResponse.json({ error: 'Invalid replicas value' }, { status: 400 })
+  const policy = checkReplicaScale(namespace, replicas)
+  if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status })
 
   try {
     const res = await fetch(

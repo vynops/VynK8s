@@ -168,7 +168,7 @@ function ObservabilityInner() {
   const [showAutoEsc, setShowAutoEsc] = useState(false)
   const [newEscRule, setNewEscRule] = useState({ reason: '', minCount: 5, severity: 'high' as 'critical' | 'high' | 'medium' })
   const [evtCreateModal, setEvtCreateModal] = useState<{ reason: string; message: string; namespace: string } | null>(null)
-  const [evtCreateForm, setEvtCreateForm] = useState({ title: '', severity: 'high' as 'critical' | 'high' | 'medium', owner: 'on-call@vynk8s.local' })
+  const [evtCreateForm, setEvtCreateForm] = useState({ title: '', severity: 'high' as 'critical' | 'high' | 'medium', owner: '' })
   const [evtCreateSuccess, setEvtCreateSuccess] = useState<string | null>(null)
   const logEndRef      = useRef<HTMLDivElement>(null)
   const autoOpenedRef  = useRef(false)
@@ -699,7 +699,7 @@ function ObservabilityInner() {
     setTimeout(() => {
       setEvtCreateModal(null)
       setEvtCreateSuccess(null)
-      setEvtCreateForm({ title: '', severity: 'high', owner: 'on-call@vynk8s.local' })
+      setEvtCreateForm({ title: '', severity: 'high', owner: '' })
     }, 1800)
   }, [evtCreateModal, evtCreateForm])
 
@@ -2278,7 +2278,7 @@ function ObservabilityInner() {
                     </div>
                     <div>
                       <label className="block text-2xs font-semibold text-surface-400 uppercase tracking-wider mb-1">Owner</label>
-                      <input value={evtCreateForm.owner} onChange={e => setEvtCreateForm(f => ({ ...f, owner: e.target.value }))}
+                      <input value={evtCreateForm.owner} placeholder="Unassigned" onChange={e => setEvtCreateForm(f => ({ ...f, owner: e.target.value }))}
                         className="w-full bg-surface-800 border border-surface-700 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-brand-500" />
                     </div>
                   </div>

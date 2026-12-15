@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
 import { assertOperator } from '@/lib/rbac'
 import { resolveK8sUrl } from '@/lib/cluster'
+import { checkWorkloadManifest } from '@/lib/k8s-write-policy'
 
 
 export async function POST(
@@ -12,6 +13,8 @@ export async function POST(
   if (deny) return deny
   if (!K8S) return NextResponse.json({ ok: true, source: 'mock' })
   const { namespace, name } = await params
+  const namespacePolicy = checkWorkloadManifest(namespace, 'CronJob', {})
+  if (!namespacePolicy.ok) return NextResponse.json({ ok: false, error: namespacePolicy.error }, { status: namespacePolicy.status })
 
   try {
     // Fetch the CronJob to get its jobTemplate and uid
@@ -21,6 +24,8 @@ export async function POST(
     )
     if (!cronRes.ok) return NextResponse.json({ ok: false, error: 'CronJob not found' }, { status: 404 })
     const cron = await cronRes.json()
+    const manifestPolicy = checkWorkloadManifest(namespace, 'CronJob', cron)
+    if (!manifestPolicy.ok) return NextResponse.json({ ok: false, error: manifestPolicy.error }, { status: manifestPolicy.status })
 
     const jobName = `${name}-manual-${Date.now().toString(36)}`
     const job = {

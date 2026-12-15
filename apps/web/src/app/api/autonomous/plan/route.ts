@@ -23,6 +23,7 @@ import { assertOperator, assertSession }                from '@/lib/rbac'
 import { hasInternalSecret, internalFetch }              from '@/lib/internal'
 import { notifyIncident }                                from '@/lib/notify'
 import { getAIUsageFailure, recordAIUsage }               from '@/lib/ai-usage'
+import { MAX_MANAGED_REPLICAS }                           from '@/lib/k8s-write-policy'
 import {
   ACTION_VOCAB,
   exceedsAutoRisk,
@@ -148,7 +149,7 @@ Rules:
         namespace: s.namespace ? String(s.namespace) : undefined,
         reason:    String(s.reason ?? ''),
         ...(s.action === 'scale_deployment' && s.replicas != null
-          ? { replicas: Math.max(1, Math.min(100, parseInt(s.replicas, 10) || 1)) }
+          ? { replicas: Math.max(1, Math.min(MAX_MANAGED_REPLICAS, parseInt(s.replicas, 10) || 1)) }
           : {}),
       }))
       .slice(0, 5)

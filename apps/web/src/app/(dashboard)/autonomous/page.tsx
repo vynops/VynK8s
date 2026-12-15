@@ -27,7 +27,7 @@ interface LoopAction {
   namespace:        string
   confidence:       number
   dryRun:           boolean
-  result:           'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable'
+  result:           'ok' | 'failed' | 'dry_run' | 'skipped_cooldown' | 'unresolvable' | 'blocked'
   error?:           string
   patternKey?:      string
   outcome?:         'resolved' | 'persisted' | 'unknown' | 'pending'
@@ -67,6 +67,7 @@ interface LoopResult {
   actionsOk:          number
   actionsDryRun:      number
   actionsCooldown:    number
+  actionsBlocked:     number
   actionsFailed:      number
   verificationsRun:   number
   verificationResult?: { count: number; resolved: number; persisted: number }
@@ -80,6 +81,7 @@ const RESULT_STYLES: Record<string, string> = {
   dry_run:          'text-blue-400 bg-blue-500/10 border-blue-500/30',
   failed:           'text-red-400 bg-red-500/10 border-red-500/30',
   unresolvable:     'text-orange-400 bg-orange-500/10 border-orange-500/30',
+  blocked:          'text-yellow-400 bg-yellow-500/10 border-yellow-500/30',
   skipped_cooldown: 'text-surface-400 bg-surface-500/10 border-surface-500/30',
 }
 
@@ -88,6 +90,7 @@ const RESULT_LABEL: Record<string, string> = {
   dry_run:          'Dry run',
   failed:           'Failed',
   unresolvable:     'Unresolvable',
+  blocked:          'Blocked by safety policy',
   skipped_cooldown: 'Cooldown',
 }
 
@@ -578,6 +581,7 @@ export default function AutonomousPage() {
                     { label: 'Insights analysed',  value: lastResult.insightsAnalyzed },
                     { label: 'Predictions matched', value: lastResult.predictionsMatched },
                     { label: lastResult.dryRun ? 'Would heal' : 'Healed', value: lastResult.dryRun ? lastResult.actionsDryRun : lastResult.actionsOk },
+                    { label: 'Blocked',            value: lastResult.actionsBlocked },
                     { label: 'Failed',             value: lastResult.actionsFailed },
                     { label: 'Outcomes verified',  value: lastResult.verificationsRun ?? 0 },
                   ].map(s => (

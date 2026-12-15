@@ -60,7 +60,8 @@ async function runCycle(req: Request) {
     if (!escalation.ok) throw new Error('Escalation cycle failed')
     const escalationResult = await escalation.json()
     const pending = [...manualStore.values()].filter(incident => incident.notificationPending).length
-    const abandoned = [...manualStore.values()].filter(incident => incident.notificationAbandoned).length
+    // A resolved incident with an abandoned notification no longer needs delivery, so it must not keep the worker unhealthy.
+    const abandoned = [...manualStore.values()].filter(incident => incident.notificationAbandoned && incident.state !== 'resolved').length
     const heartbeat = { startedAt, completedAt: new Date().toISOString(), ok: detected.hasPrometheus && pending === 0 && abandoned === 0 && !escalationResult.failed, hasPrometheus: detected.hasPrometheus, incidents: manualStore.size, pending, abandoned, escalationFailures: escalationResult.failed ?? 0 }
     const file = join(process.cwd(), 'data', 'incident-worker.json')
     writeAtomicJson(file, heartbeat)
@@ -69,10 +70,11 @@ async function runCycle(req: Request) {
     const last = workerGlobal.vynk8sWorkerAudit
     if (!last || last.signature !== signature || Date.now() - last.at > 60 * 60_000) {
       workerGlobal.vynk8sWorkerAudit = { signature, at: Date.now() }
-      appendAuditLog({ ts: heartbeat.completedAt, user: 'system', action: 'incident.worker.completed', detail: `source=${detected.hasPrometheus ? 'healthy' : 'unavailable'} pending=${pending} abandoned=${abandoned}` })
+      appendAuditLog({ ts: heartbeat.completedAt, user: 'system', action: 'incident.worker.completed', detail: `ok=${heartbeat.ok} prometheus=${detected.hasPrometheus ? 'reachable' : 'unavailable'} pending=${pending} abandoned=${abandoned} escalationFailures=${heartbeat.escalationFailures}` })
     }
     return NextResponse.json(heartbeat)
-  } catch {
+  } catch (error) {
+    console.error('[incidents/worker] cycle failed:', error instanceof Error ? error.message : error)
     appendAuditLog({ ts: new Date().toISOString(), user: 'system', action: 'incident.worker.failed', detail: 'Incident cycle failed; inspect server logs and delivery history' })
     return NextResponse.json({ ok: false, error: 'Incident cycle failed' }, { status: 500 })
   }

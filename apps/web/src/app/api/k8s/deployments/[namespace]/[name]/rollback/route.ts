@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { assertOperator, getSessionUserId } from '@/lib/rbac'
 import { appendAuditLog } from '@/app/api/settings/config/shared'
 import { resolveK8sUrl } from '@/lib/cluster'
+import { checkNamespaceMutation, checkWorkloadManifest } from '@/lib/k8s-write-policy'
 
 
 export async function POST(
@@ -14,6 +15,8 @@ export async function POST(
   if (!K8S) return NextResponse.json({ ok: false, error: 'K8S_API_URL not configured' }, { status: 503 })
 
   const { namespace, name } = await params
+  const policy = checkNamespaceMutation(namespace)
+  if (!policy.ok) return NextResponse.json({ ok: false, error: policy.error }, { status: policy.status })
 
   try {
     const body = await req.json().catch(() => ({}))
@@ -43,6 +46,8 @@ export async function POST(
     // 2. PATCH deployment spec.template with RS's template (kubectl drops the pod-template-hash label first)
     const template = JSON.parse(JSON.stringify(rs.spec.template))
     if (template.metadata?.labels) delete template.metadata.labels['pod-template-hash']
+    const manifestPolicy = checkWorkloadManifest(namespace, 'Deployment', { spec: { template } })
+    if (!manifestPolicy.ok) return NextResponse.json({ ok: false, error: manifestPolicy.error }, { status: manifestPolicy.status })
     const patch = { spec: { template } }
     const res = await fetch(
       `${K8S}/apis/apps/v1/namespaces/${encodeURIComponent(namespace)}/deployments/${encodeURIComponent(name)}`,

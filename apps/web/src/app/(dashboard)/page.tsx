@@ -82,7 +82,11 @@ const EMPTY_ONCALL: OnCallResp = { schedules: [] }
 
 // ── Helpers ───────────────────────────────────────────────────
 
-function fmtDur(m: number) { return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m` }
+function fmtDur(m: number) {
+  if (m < 60) return `${m}m`
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`
+}
 function fmtFreq(f: number) {
   if (f >= 1) return `${f.toFixed(1)}/day`
   if (f * 7 >= 1) return `${(f * 7).toFixed(1)}/week`
@@ -348,7 +352,7 @@ export default function ExecutiveDashboard() {
             isAnyLive ? 'bg-success/10 text-success border-success/30' : 'bg-surface-800 text-surface-500 border-surface-700',
           )}>
             <Radio className={cn('w-3 h-3', isAnyLive && 'animate-pulse')} />
-            {isAnyLive ? 'Live' : 'Demo'}
+            {isAnyLive ? 'Live' : 'Offline'}
           </span>
           {isAnyLive && lastRefreshAt && (
             <span className="text-2xs text-surface-500 hidden sm:inline" suppressHydrationWarning>
@@ -441,7 +445,7 @@ export default function ExecutiveDashboard() {
               { label: 'Pods Running',     value: `${health._debug?.pods.running ?? '?'} / ${health._debug?.pods.workload ?? '?'}`, color: ((health._debug?.pods.running ?? 0) === (health._debug?.pods.workload ?? 0) ? 'success' : 'warning') as never },
               { label: 'CPU Usage',        value: health._debug?.cpuPct != null ? `${health._debug.cpuPct}%` : '—',            color: ((health._debug?.cpuPct ?? 0) > 80 ? 'danger' : (health._debug?.cpuPct ?? 0) > 60 ? 'warning' : 'success') as never },
               { label: 'Memory Usage',     value: health._debug?.memPct != null ? `${health._debug.memPct}%` : '—',            color: ((health._debug?.memPct ?? 0) > 80 ? 'danger' : (health._debug?.memPct ?? 0) > 60 ? 'warning' : 'success') as never },
-              { label: 'Change Fail Rate', value: `${health.changeFailureRate}%`,                                                   color: (health.changeFailureRate === 0 ? 'success' : 'danger') as never },
+              { label: 'Unhealthy Deploys', value: `${health.changeFailureRate}%`,                                                  color: (health.changeFailureRate === 0 ? 'success' : 'danger') as never },
             ]}
           />
         </motion.div>
@@ -459,7 +463,7 @@ export default function ExecutiveDashboard() {
               { label: 'Critical',     value: `${incData.metrics.critical}`,                                              color: (incData.metrics.critical > 0 ? 'danger' : 'success') as never },
               { label: 'SLA Breached', value: `${incData.metrics.slaBreached}`,                                           color: (incData.metrics.slaBreached > 0 ? 'danger' : 'success') as never },
               { label: 'SLA At Risk',  value: `${incData.metrics.slaBreaching}`,                                          color: (incData.metrics.slaBreaching > 0 ? 'warning' : 'success') as never },
-              { label: 'Avg MTTR',     value: incData.metrics.avgMttrMinutes != null ? `${incData.metrics.avgMttrMinutes} min` : '\u2014', color: 'neutral' as never },
+              { label: 'Avg MTTR',     value: incData.metrics.avgMttrMinutes != null ? fmtDur(incData.metrics.avgMttrMinutes) : '\u2014', color: 'neutral' as never },
               { label: 'SLA Compliance', value: `${incData.metrics.slaCompliancePct ?? 100}%`,                            color: ((incData.metrics.slaCompliancePct ?? 100) >= 90 ? 'success' : 'danger') as never },
             ],
           },
@@ -470,7 +474,7 @@ export default function ExecutiveDashboard() {
             icon: <AlertTriangle className="w-4 h-4" />,
           },
           {
-            label: 'Uptime',
+            label: 'Nodes Ready',
             value: health.uptime.toFixed(2), unit: '%',
             status: health.uptime >= 99.9 ? 'healthy' : 'degraded',
             icon: <CheckCircle2 className="w-4 h-4" />,
@@ -652,9 +656,9 @@ export default function ExecutiveDashboard() {
             },
             {
               label: 'MTTR',
-              value: health.mttr > 0 ? `${health.mttr}m` : '\u2014',
-              band: health.mttr > 0 && health.mttr < 60 ? 'elite' : 'medium',
-              sub: 'mean time to recover',
+              value: incData.metrics.avgMttrMinutes == null ? '\u2014' : fmtDur(incData.metrics.avgMttrMinutes),
+              band: incData.metrics.avgMttrMinutes == null ? 'no-data' : incData.metrics.avgMttrMinutes < 60 ? 'elite' : incData.metrics.avgMttrMinutes < 1440 ? 'high' : 'medium',
+              sub: 'mean time to recover (resolved incidents)',
               icon: <Clock className="w-4 h-4" />,
             },
           ].map(d => (

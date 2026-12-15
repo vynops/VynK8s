@@ -180,8 +180,45 @@ async function discoverServiceUrls(k8sUrl: string, TO: number): Promise<Discover
 }
 
 // ── GET — list all clusters ──────────────────────────────────────────────
+// Stored counts/usage are a snapshot of the last probe. Return that snapshot immediately and
+// refresh stale entries in the background so the next load shows current numbers.
+const REPROBE_AFTER_MS = 5 * 60 * 1000
+let reprobing = false
+
+async function refreshStaleClusters() {
+  if (reprobing) return
+  reprobing = true
+  try {
+    const stale = readClusters().filter(c =>
+      c.k8sUrl && Date.now() - new Date(c.lastProbed ?? 0).getTime() > REPROBE_AFTER_MS)
+    if (stale.length === 0) return
+    const probes = await Promise.all(stale.map(async c => [c.id, await probeCluster(c.k8sUrl!)] as const))
+    writeClusters(readClusters().map(c => {
+      const p = probes.find(([id]) => id === c.id)?.[1]
+      if (!p) return c
+      // A failed probe must not overwrite known-good counts with zeros
+      if (p.status !== 'healthy') return { ...c, status: p.status, lastProbed: p.lastProbed, lastProbedStatus: p.lastProbedStatus }
+      return {
+        ...c,
+        version: p.version, status: p.status,
+        nodeCount: p.nodeCount, namespaceCount: p.namespaceCount, podCount: p.podCount,
+        cpuCapacity: p.cpuCapacity, memoryCapacity: p.memoryCapacity,
+        cpuUsed: p.cpuUsed, memoryUsed: p.memoryUsed,
+        lastProbed: p.lastProbed, lastProbedStatus: p.lastProbedStatus,
+        updatedAt: new Date().toISOString(),
+      }
+    }))
+  } catch (error) {
+    console.error('[settings/clusters] background re-probe failed:', error instanceof Error ? error.message : error)
+  } finally {
+    reprobing = false
+  }
+}
+
 export async function GET() {
-  return NextResponse.json(readClusters())
+  const clusters = readClusters()
+  void refreshStaleClusters()
+  return NextResponse.json(clusters)
 }
 
 // ── POST — register a new cluster ────────────────────────────────────────
@@ -190,7 +227,7 @@ export async function POST(req: Request) {
   if (deny) return deny
   const session = await auth()
 
-  const body = await req.json()
+  const body = await req.json().catch(() => ({}))
   const {
     name, k8sUrl, promUrl, alertmanagerUrl, lokiUrl, jaegerUrl, grafanaUrl,
     provider, region, environment, description, tags,
@@ -262,7 +299,7 @@ export async function PATCH(req: Request) {
 
   // ── Set-default mode ─────────────────────────────────────────────────
   if (url.searchParams.get('setDefault') === '1') {
-    const { id } = await req.json() as { id: string }
+    const { id } = await req.json().catch(() => ({})) as { id?: string }
     if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 })
     const clusters = readClusters()
     if (!clusters.find(c => c.id === id)) return NextResponse.json({ error: 'cluster not found' }, { status: 404 })
@@ -272,7 +309,7 @@ export async function PATCH(req: Request) {
   }
 
   // ── Normal update mode ────────────────────────────────────────────────
-  const body = await req.json() as {
+  const body = (await req.json().catch(() => ({}))) as {
     id: string; name?: string; k8sUrl?: string; promUrl?: string
     alertmanagerUrl?: string; lokiUrl?: string; jaegerUrl?: string; grafanaUrl?: string
     provider?: string; region?: string
@@ -328,7 +365,7 @@ export async function PUT(req: Request) {
   const deny = await assertOperator()
   if (deny) return deny
 
-  const { id } = await req.json() as { id: string }
+  const { id } = await req.json().catch(() => ({})) as { id?: string }
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 })
 
   const clusters = readClusters()
@@ -375,7 +412,7 @@ export async function DELETE(req: Request) {
   const deny = await assertOperator()
   if (deny) return deny
 
-  const { id } = await req.json() as { id: string }
+  const { id } = await req.json().catch(() => ({})) as { id?: string }
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 })
 
   const all = readClusters()

@@ -5,6 +5,8 @@ import { readConfig as readRuntimeConfig, appendNotifLog, appendAuditLog } from 
 import { manualStore } from '@/app/api/incidents/shared'
 import { teamsPayload } from '@/lib/notify'
 import { resolveK8sUrl, resolvePromUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
+import { hasInternalSecret } from '@/lib/internal'
+import { allowAutoAction, recordAutoAction } from '@/lib/autonomy-ledger'
 
 const SLACK = (process.env.SLACK_WEBHOOK_URL      ?? '')
 
@@ -80,7 +82,7 @@ async function promQAll(q: string): Promise<{ metric: Record<string, string>; va
   return (j?.data?.result ?? []).map((x: any) => ({ metric: x.metric, value: parseFloat(x.value[1]) }))
 }
 
-export async function GET() {
+export async function GET(req?: Request) {
   const [
     nodeData, podData, deployData, alertData, eventData,
     cpuVal, memVal, diskVal,
@@ -345,8 +347,10 @@ export async function GET() {
   const autoHealSkipped: string[] = []   // would have healed, but autonomous healing is off or in dry-run
   const healExhausted: string[] = []     // hit the per-workload restart cap
   const rtCfg = readRuntimeConfig()
-  // Live only when autonomous healing is enabled and dry-run is explicitly off, same rule as the loop.
-  const healLive = rtCfg.autonomous_enabled === true && rtCfg.autonomous_dry_run === false
+  // Healing mutates the cluster, so a plain dashboard GET never heals: only the autonomous loop
+  // (internal secret + ?heal=1) may, and only when live mode and the autonomy policy allow it.
+  const healRequested = !!req && hasInternalSecret(req.headers) && new URL(req.url).searchParams.get('heal') === '1'
+  const healLive = healRequested && rtCfg.autonomous_enabled === true && rtCfg.autonomous_dry_run === false
   const K8S = await resolveK8sUrl()
   if (K8S) {
     for (const pod of crashLoops.slice(0, 2)) {
@@ -368,6 +372,8 @@ export async function GET() {
       const healKey = `${podNs}/${depRef.name}`
       if (!healLive) { autoHealSkipped.push(healKey); continue }
       if (recentHeals(healKey) >= HEAL_MAX_PER_24H) { healExhausted.push(healKey); continue }
+      const gate = allowAutoAction('restart_deployment', podNs)
+      if (!gate.ok) { autoHealSkipped.push(healKey); continue }
 
       try {
         const r = await fetch(`${K8S}/apis/apps/v1/namespaces/${podNs}/deployments/${depRef.name}`, {
@@ -379,7 +385,7 @@ export async function GET() {
           }),
           signal: AbortSignal.timeout(K8S_TIMEOUT_MS),
         })
-        if (r.ok) recordHeal(healKey, restarts)
+        if (r.ok) { recordHeal(healKey, restarts); recordAutoAction({ source: 'insights.auto_heal', action: 'restart_deployment', namespace: podNs, target: depRef.name }) }
         if (r.ok) autoHealed.push({ action: 'restart_deployment', namespace: podNs, deployment: depRef.name, pod: pod.metadata.name, reason: `${restarts} restarts in CrashLoopBackOff ? auto-healed`, ts: new Date().toISOString() })
       } catch { /* ignore ? non-critical path */ }
     }

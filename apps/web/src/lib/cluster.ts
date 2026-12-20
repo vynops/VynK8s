@@ -15,6 +15,31 @@ function readDefaultCluster(): Record<string, string> {
   } catch { return {} }
 }
 
+const trimSlash = (url: string) => url.replace(/\/$/, '')
+
+/**
+ * A header may only select a URL an operator already registered (clusters.json or env),
+ * so a client cannot point server-side credentials or mutations at an arbitrary host.
+ */
+export function isRegisteredUrl(url: string, clusterField: string, envVar: string): boolean {
+  const wanted = trimSlash(url)
+  const envValue = process.env[envVar]
+  if (envValue && trimSlash(envValue) === wanted) return true
+  try {
+    const file = join(process.cwd(), 'data', 'clusters.json')
+    if (!existsSync(file)) return false
+    const clusters: Array<Record<string, unknown>> = JSON.parse(readFileSync(file, 'utf8'))
+    return clusters.some(c => typeof c[clusterField] === 'string' && trimSlash(c[clusterField] as string) === wanted)
+  } catch { return false }
+}
+
+function acceptOverride(override: string | null, clusterField: string, envVar: string): string | null {
+  if (!override?.startsWith('http')) return null
+  if (isRegisteredUrl(override, clusterField, envVar)) return trimSlash(override)
+  console.warn(`[cluster] ignoring unregistered ${clusterField} header; using default cluster`)
+  return null
+}
+
 /**
  * Per-request K8s API URL resolver.
  *
@@ -23,10 +48,10 @@ function readDefaultCluster(): Record<string, string> {
  * then to K8S_API_URL env var.
  */
 export function getK8sUrl(hdrs: Headers): string {
-  const override = hdrs.get('x-k8s-url')
-  if (override && override.startsWith('http')) return override.replace(/\/$/, '')
+  const override = acceptOverride(hdrs.get('x-k8s-url'), 'k8sUrl', 'K8S_API_URL')
+  if (override) return override
   const def = readDefaultCluster()
-  return (def.k8sUrl ?? process.env.K8S_API_URL ?? '').replace(/\/$/, '')
+  return trimSlash(def.k8sUrl ?? process.env.K8S_API_URL ?? '')
 }
 
 /**
@@ -39,7 +64,8 @@ async function resolveHeader(header: string, clusterField: string, envVar: strin
     const h = await headers()
     const override = h.get(header)
     if (override === 'none') return ''           // cluster selected but this service not configured
-    if (override?.startsWith('http')) return override.replace(/\/$/, '')
+    const accepted = acceptOverride(override, clusterField, envVar)
+    if (accepted) return accepted
   } catch { /* not in a request context */ }
   const def = readDefaultCluster()
   const fromDefault = def[clusterField] as string | undefined

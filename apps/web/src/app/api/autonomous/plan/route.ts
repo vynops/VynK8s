@@ -24,6 +24,10 @@ import { hasInternalSecret, internalFetch }              from '@/lib/internal'
 import { notifyIncident }                                from '@/lib/notify'
 import { getAIUsageFailure, recordAIUsage }               from '@/lib/ai-usage'
 import { MAX_MANAGED_REPLICAS }                           from '@/lib/k8s-write-policy'
+import { isUnhealthyPod, sanitizeLogTail, summarizeDeployments, summarizePods, summarizeWarningEvents } from '@/lib/plan-evidence'
+import { checkAutoExecution, getAutonomyPolicy, isMutatingAction, isProductionTarget, checkAutoBudget } from '@/lib/autonomy-policy'
+import { recentAutoActionTimes }                          from '@/lib/autonomy-ledger'
+import { buildActionCard }                                from '@/lib/action-card'
 import {
   ACTION_VOCAB,
   exceedsAutoRisk,
@@ -70,7 +74,7 @@ async function generatePlan(
   inc: IncidentDoc,
   liveContext: string,
   allowedActions: string[],
-): Promise<{ reasoning: string; confidence: number; steps: PlanStep[]; namespace: string } | null> {
+): Promise<{ reasoning: string; confidence: number; steps: PlanStep[]; namespace: string; evidence: string[]; impact: string } | null> {
   const selectedModel = getPlanModel()
   if (!selectedModel) return null
 
@@ -102,6 +106,8 @@ ${vocabList}
 Respond with a JSON object (no markdown, no code blocks) with this exact shape:
 {
   "reasoning": "one sentence explaining what is wrong and why this plan will fix it",
+  "evidence": ["<short fact copied from the LIVE CLUSTER CONTEXT or FIRING ALERTS that supports the diagnosis>"],
+  "impact": "<one sentence: which service/users are affected and how>",
   "confidence": <integer 0-100>,
   "namespace": "<kubernetes namespace, default if unknown>",
   "steps": [
@@ -114,6 +120,8 @@ Rules:
 - Always start with at least one read/check step before any remediation
 - Only include remediation steps if confidence > 60
 - Target must be a real deployment name from the context, or empty string
+- Evidence must quote facts present in the context above (termination reasons, log lines, events, restart counts); never invent evidence
+- If the context does not show the cause, say so in reasoning and keep confidence at 50 or below
 - If you cannot determine a safe plan, return confidence: 0 and steps: []`
 
   const startedAt = Date.now()
@@ -156,11 +164,20 @@ Rules:
 
     if (!steps.length) { console.error(`[autonomous] plan for ${inc.id}: model returned no usable steps`); return null }
 
+    const evidence: string[] = (Array.isArray(parsed.evidence) ? parsed.evidence : [])
+      .filter((e: unknown) => typeof e === 'string' && e.trim())
+      .map((e: string) => e.trim().slice(0, 200))
+      .slice(0, 6)
+    const confidence = Math.min(100, Math.max(0, parseInt(parsed.confidence) || 0))
+
     return {
       reasoning:  String(parsed.reasoning ?? '').slice(0, 300),
-      confidence: Math.min(100, Math.max(0, parseInt(parsed.confidence) || 0)),
+      // A diagnosis with no supporting facts must not look certain (or qualify for auto-execution).
+      confidence: evidence.length ? confidence : Math.min(confidence, 50),
       namespace:  String(parsed.namespace ?? 'default'),
       steps,
+      evidence,
+      impact:     String(parsed.impact ?? '').slice(0, 300),
     }
   } catch (e: any) {
     if (!usageRecorded) {
@@ -200,38 +217,35 @@ async function gatherLiveContext(service: string, namespace: string): Promise<st
       { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) }).then(r => r.ok ? r.json() : null).catch(() => null)
 
     if (pods?.items) {
-      const summary = (pods.items as any[]).slice(0, 8).map((p: any) => {
-        const cs  = (p.status?.containerStatuses ?? [])[0]
-        const img = p.spec?.containers?.[0]?.image ?? '?'
-        return `  pod=${p.metadata.name} ready=${cs?.ready ?? '?'} restarts=${cs?.restartCount ?? 0} state=${cs?.state?.waiting?.reason ?? cs?.state?.running ? 'Running' : 'Unknown'} image=${img.split('/').pop()}`
-      }).join('\n')
-      lines.push(`PODS in ${namespace}:\n${summary}`)
+      lines.push(`PODS in ${namespace}:\n${summarizePods(pods.items).join('\n')}`)
+
+      // Logs from the previous (crashed) container of the worst pod usually name the real cause.
+      const sick = (pods.items as any[]).find(p => isUnhealthyPod(p) && (p.status?.containerStatuses?.[0]?.restartCount ?? 0) > 0)
+      if (sick) {
+        const container = sick.spec?.containers?.[0]?.name
+        const logUrl = `${K8S}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(sick.metadata.name)}/log?previous=true&tailLines=40${container ? `&container=${encodeURIComponent(container)}` : ''}`
+        const logText = await fetch(logUrl, { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) })
+          .then(r => r.ok ? r.text() : '').catch(() => '')
+        const tail = sanitizeLogTail(logText)
+        if (tail.length) lines.push(`PREVIOUS CONTAINER LOGS (${sick.metadata.name}, last ${tail.length} lines):\n${tail.map(l => `  ${l}`).join('\n')}`)
+      }
     }
 
     // Recent deployments
     const deps = await fetch(`${K8S}/apis/apps/v1/namespaces/${encodeURIComponent(namespace)}/deployments`,
       { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) }).then(r => r.ok ? r.json() : null).catch(() => null)
 
-    if (deps?.items) {
-      const depSummary = (deps.items as any[]).slice(0, 6).map((d: any) =>
-        `  deploy=${d.metadata.name} desired=${d.spec?.replicas} available=${d.status?.availableReplicas ?? 0}`
-      ).join('\n')
-      lines.push(`DEPLOYMENTS in ${namespace}:\n${depSummary}`)
-    }
+    if (deps?.items) lines.push(`DEPLOYMENTS in ${namespace}:\n${summarizeDeployments(deps.items).join('\n')}`)
 
     // Recent events
     const events = await fetch(
-      `${K8S}/api/v1/namespaces/${encodeURIComponent(namespace)}/events?limit=10`,
+      `${K8S}/api/v1/namespaces/${encodeURIComponent(namespace)}/events?limit=50`,
       { signal: AbortSignal.timeout(K8S_TIMEOUT_MS) }
     ).then(r => r.ok ? r.json() : null).catch(() => null)
 
     if (events?.items) {
-      const evtSummary = (events.items as any[])
-        .filter((e: any) => e.type !== 'Normal')
-        .slice(0, 5)
-        .map((e: any) => `  [${e.reason}] ${e.involvedObject?.name}: ${e.message?.slice(0, 80)}`)
-        .join('\n')
-      if (evtSummary) lines.push(`RECENT WARNING EVENTS:\n${evtSummary}`)
+      const evtSummary = summarizeWarningEvents(events.items)
+      if (evtSummary.length) lines.push(`RECENT WARNING EVENTS:\n${evtSummary.join('\n')}`)
     }
   } catch { /* non-critical */ }
 
@@ -303,6 +317,27 @@ export async function POST(req: Request) {
 
     if (!result || result.confidence === 0) continue
 
+    const policy = getAutonomyPolicy(cfg)
+    const planNs = result.namespace
+    const mutatingSteps = result.steps.filter(s => isMutatingAction(s.action))
+    const isProd = isProductionTarget('', planNs, policy) || mutatingSteps.some(s => isProductionTarget(s.action, s.namespace || planNs, policy))
+
+    // Auto-execute only when the legacy switches AND the autonomy policy (level, catalogue, budget) all agree.
+    const autoExec      = cfg.auto_execute_plans ?? false
+    const execThreshold = cfg.auto_execute_threshold ?? 85
+    let autoDecision: string | undefined
+    let autoAllowed = false
+    if (mutatingSteps.length) {
+      const blocked = mutatingSteps.map(s => checkAutoExecution(s.action, s.namespace || planNs, policy)).find(d => !d.ok)
+      const budget  = checkAutoBudget(recentAutoActionTimes(), policy)
+      if (blocked)                                   autoDecision = undefined   // the action card explains the autonomy level
+      else if (!autoExec)                            autoDecision = 'Auto-execution of AI plans is switched off; waiting for a human.'
+      else if (result.confidence < execThreshold)    autoDecision = `Confidence ${result.confidence}% is below the auto-execute threshold of ${execThreshold}%; waiting for a human.`
+      else if (exceedsAutoRisk(result.steps, cfg.auto_execute_max_risk)) autoDecision = `A step is riskier than the auto-execute limit (${cfg.auto_execute_max_risk ?? 'low'}); waiting for a human.`
+      else if (!budget.ok)                           autoDecision = `${budget.reason} Waiting for a human.`
+      else { autoAllowed = true; autoDecision = 'VynK8s is fixing this automatically (dry-run, verify, auto-undo).' }
+    }
+
     const plan: RemediationPlan = {
       id:            generateId(),
       incidentId:    inc.id,
@@ -315,15 +350,16 @@ export async function POST(req: Request) {
       steps:         result.steps,
       status:        'pending',
       namespace:     result.namespace,
+      evidence:      result.evidence,
+      impact:        result.impact,
+      environment:   isProd ? 'production' : 'non-production',
+      ...(autoDecision ? { autoDecision } : {}),
     }
 
     appendPlan(plan)
     plannedIds.add(inc.id)
 
-    // Auto-execute if enabled and confidence is above threshold
-    const autoExec      = cfg.auto_execute_plans ?? false
-    const execThreshold = cfg.auto_execute_threshold ?? 85
-    if (autoExec && result.confidence >= execThreshold && !exceedsAutoRisk(result.steps, cfg.auto_execute_max_risk)) {
+    if (autoAllowed) {
       plan.status     = 'approved'
       plan.approvedBy = 'system'
       updatePlan(plan.id, { status: 'approved', approvedBy: 'system' })
@@ -376,7 +412,8 @@ export async function POST(req: Request) {
       severity: inc.severity,
       service:  p.service,
       state:    `pending approval (${p.confidence}% confidence)`,
-      url:      `${appBase}/autonomous`,
+      url:      `${appBase}/autonomous?plan=${encodeURIComponent(p.id)}`,
+      card:     buildActionCard(p, getAutonomyPolicy(cfg), appBase),
     }, 'plan.pending')
     planNotices++
   }

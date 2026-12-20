@@ -18,7 +18,7 @@ vi.mock('@/lib/cluster', () => ({ resolveK8sUrl: async () => 'http://k8s.test', 
 vi.mock('@/lib/internal', () => ({
   hasInternalSecret: () => true,
   internalFetch: async (path: string) => {
-    if (path === '/api/ai/insights') return new Response(JSON.stringify({ insights: [] }))
+    if (path === '/api/ai/insights?heal=1') return new Response(JSON.stringify({ insights: [] }))
     return new Response(JSON.stringify({ ok: true, skipped: true }))
   },
 }))
@@ -45,10 +45,13 @@ function pod(namePrefix: string, overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   rmSync(LOG_FILE, { force: true })
+  rmSync(join(sandbox, 'data', 'autonomy.ledger.jsonl'), { force: true })
   config.current = {
     autonomous_enabled: true,
     autonomous_dry_run: false,
     autonomous_allowed_actions: ['delete_pod'],
+    autonomy_nonprod_level: 'auto-safe',
+    autonomy_max_auto_actions_per_hour: 10,
   }
   auditLog.mockClear()
 })
@@ -142,5 +145,16 @@ describe('stuck-Terminating pod cleanup', () => {
     const res = await POST(request())
     const body = await res.json()
     expect(body.actions).toMatchObject([{ action: 'delete_stuck_pod', result: 'ok' }])
+  })
+
+  it('blocks live cleanup when the autonomy level is notify (the default) or the kill switch is on', async () => {
+    for (const extra of [{ autonomy_nonprod_level: undefined }, { autonomy_kill_switch: true }]) {
+      config.current = { ...config.current, ...extra }
+      const del = vi.fn(() => new Response(null, { status: 200 }))
+      stubFetch(del, [pod(`blocked${Object.keys(extra)[0]}`)])
+      const body = await (await POST(request())).json()
+      expect(body.actions).toMatchObject([{ action: 'delete_stuck_pod', result: 'blocked' }])
+      expect(del).not.toHaveBeenCalled()
+    }
   })
 })

@@ -8,8 +8,11 @@ import {
   ChevronDown, ChevronUp, TrendingUp, TrendingDown, Minus, FlaskConical,
   Sparkles, ThumbsUp, ThumbsDown, ChevronRight,
 } from 'lucide-react'
+import { useSession } from 'next-auth/react'
 import { cn } from '@/lib/utils'
 import { useDashboardStore } from '@/store'
+import { manualCommands } from '@/lib/autonomy-policy'
+import { AutonomyGuardrails } from './_components/AutonomyGuardrails'
 
 interface AutonomousConfig {
   enabled:             boolean
@@ -115,12 +118,23 @@ const ALLOWED_ACTIONS = [
 ]
 
 // ── AI Remediation Plans types ────────────────────────────────────────────────
-interface PlanStep { action: string; target?: string; namespace?: string; reason: string }
+interface PlanStep { action: string; target?: string; namespace?: string; reason: string; replicas?: number }
 interface RemediationPlan {
   id: string; incidentId: string; incidentTitle: string; severity: string; service: string
   createdAt: string; reasoning: string; confidence: number; steps: PlanStep[]
   status: 'pending' | 'approved' | 'dismissed' | 'executing' | 'done' | 'failed'
   executedAt?: string; approvedBy?: string; results?: { step: string; ok: boolean; output: string }[]; namespace: string
+  evidence?: string[]; impact?: string; environment?: 'production' | 'non-production'; autoDecision?: string
+  verification?: { status: 'verifying' | 'healthy' | 'degraded' | 'rolled_back' | 'skipped'; checkedAt: string; detail: string }
+  feedback?: { helpful: boolean; note?: string; by: string; at: string }
+}
+
+const VERIFY_COLOR: Record<string, string> = {
+  verifying:   'text-brand-400 bg-brand-500/10 border-brand-500/30',
+  healthy:     'text-green-400 bg-green-500/10 border-green-500/30',
+  degraded:    'text-orange-400 bg-orange-500/10 border-orange-500/30',
+  rolled_back: 'text-red-400 bg-red-500/10 border-red-500/30',
+  skipped:     'text-surface-400 bg-surface-800 border-surface-700',
 }
 
 const SEV_COLOR: Record<string, string> = {
@@ -199,8 +213,8 @@ function AiPlansSection() {
     setPlanError(null)
     try {
       const r = await fetch(`/api/autonomous/plan/${id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const d = await r.json()
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`)
       if (!d.ok) throw new Error(d.error ?? `Plan execution ${d.status}`)
       await loadPlans()
     } catch (e: any) {
@@ -226,6 +240,22 @@ function AiPlansSection() {
   function toggleExpand(id: string) {
     setExpanded(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s })
   }
+  async function sendFeedback(id: string, helpful: boolean) {
+    const r = await fetch(`/api/autonomous/plan/${id}/feedback`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ helpful }) })
+    if (!r.ok) setPlanError(`Feedback failed (HTTP ${r.status})`)
+    await loadPlans()
+  }
+
+  // Deep link from Slack/Teams/email: /autonomous?plan=<id> opens and highlights that plan.
+  const [focusId, setFocusId] = useState<string | null>(null)
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('plan')
+    if (!id) return
+    setFocusId(id); setFilter('all'); setExpanded(prev => new Set(prev).add(id))
+  }, [])
+  useEffect(() => {
+    if (focusId && plans.some(p => p.id === focusId)) document.getElementById(`plan-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [focusId, plans])
 
   const displayed     = filter === 'pending' ? plans.filter(p => p.status === 'pending') : plans
   const pendingCount  = plans.filter(p => p.status === 'pending').length
@@ -310,16 +340,24 @@ function AiPlansSection() {
             const isExpanded  = expanded.has(plan.id)
             const isLoading   = loadingIds.has(plan.id)
             return (
-              <div key={plan.id} className="p-4 space-y-3">
+              <div key={plan.id} id={`plan-${plan.id}`} className={cn('p-4 space-y-3', focusId === plan.id && 'ring-1 ring-inset ring-purple-500/60 bg-purple-500/5')}>
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 mb-1">
                       <span className={cn('px-1.5 py-0.5 rounded text-2xs font-bold uppercase border', SEV_COLOR[plan.severity] ?? SEV_COLOR.low)}>{plan.severity}</span>
                       <span className={cn('px-1.5 py-0.5 rounded text-2xs font-medium border', PLAN_STATUS_COLOR[plan.status] ?? '')}>{PLAN_STATUS_LABEL[plan.status]}</span>
                       {plan.approvedBy === 'system' && <span className="px-1.5 py-0.5 rounded text-2xs bg-purple-500/10 text-purple-400 border border-purple-500/30">[auto]</span>}
+                      {plan.environment === 'production' && <span className="px-1.5 py-0.5 rounded text-2xs font-bold bg-red-500/10 text-red-400 border border-red-500/30">PROD</span>}
+                      {plan.verification && (
+                        <span title={plan.verification.detail} className={cn('px-1.5 py-0.5 rounded text-2xs border', VERIFY_COLOR[plan.verification.status])}>
+                          {plan.verification.status === 'rolled_back' ? 'auto-rolled back' : `verify: ${plan.verification.status}`}
+                        </span>
+                      )}
                     </div>
                     <p className="text-sm font-medium text-white truncate">{plan.incidentTitle}</p>
                     <p className="text-xs text-surface-400 mt-0.5">{plan.reasoning}</p>
+                    {plan.impact && <p className="text-xs text-surface-300 mt-0.5"><span className="text-surface-500">Impact:</span> {plan.impact}</p>}
+                    {plan.autoDecision && <p className="text-2xs text-surface-500 mt-0.5 italic">{plan.autoDecision}</p>}
                   </div>
                   <div className="flex-shrink-0 flex flex-col items-end gap-1 w-20">
                     <span className="text-xs text-surface-300 font-mono">{plan.confidence}%</span>
@@ -334,8 +372,26 @@ function AiPlansSection() {
                 <button onClick={() => toggleExpand(plan.id)}
                   className="flex items-center gap-1 text-xs text-surface-400 hover:text-surface-300 transition-colors">
                   {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  {isExpanded ? 'Hide steps' : 'View steps'}
+                  {isExpanded ? 'Hide details' : 'Evidence, steps & manual commands'}
                 </button>
+
+                {isExpanded && !!plan.evidence?.length && (
+                  <div className="text-xs">
+                    <p className="text-surface-500 mb-1">Evidence from the cluster</p>
+                    <ul className="list-disc pl-5 space-y-0.5 text-surface-300">
+                      {plan.evidence.map((e, i) => <li key={i} className="font-mono text-2xs break-all">{e}</li>)}
+                    </ul>
+                  </div>
+                )}
+
+                {isExpanded && plan.steps.some(s => manualCommands(s, plan.namespace).length > 0) && (
+                  <div className="text-xs">
+                    <p className="text-surface-500 mb-1">Do it yourself (exact commands)</p>
+                    <pre className="bg-surface-950 border border-surface-800 rounded-lg p-2 text-2xs text-green-300 overflow-x-auto select-all">
+                      {plan.steps.flatMap(s => manualCommands(s, plan.namespace)).join('\n')}
+                    </pre>
+                  </div>
+                )}
 
                 {isExpanded && (
                   <ol className="space-y-1.5 pl-1">
@@ -373,6 +429,18 @@ function AiPlansSection() {
                     <span className="text-2xs text-surface-500 ml-auto">{plan.service} · {new Date(plan.createdAt).toLocaleTimeString()}</span>
                   </div>
                 )}
+
+                {plan.status !== 'pending' && (
+                  <div className="flex items-center gap-2 text-2xs text-surface-500">
+                    {plan.feedback
+                      ? <span>Feedback: {plan.feedback.helpful ? '👍 diagnosis was right' : '👎 diagnosis was wrong'} ({plan.feedback.by})</span>
+                      : <>
+                          <span>Was this diagnosis right?</span>
+                          <button onClick={() => sendFeedback(plan.id, true)}  className="p-1 rounded hover:bg-surface-800 text-green-400"><ThumbsUp className="w-3 h-3" /></button>
+                          <button onClick={() => sendFeedback(plan.id, false)} className="p-1 rounded hover:bg-surface-800 text-red-400"><ThumbsDown className="w-3 h-3" /></button>
+                        </>}
+                  </div>
+                )}
               </div>
             )
           })}
@@ -384,6 +452,8 @@ function AiPlansSection() {
 
 export default function AutonomousPage() {
   const { activeCluster } = useDashboardStore()
+  const { data: session } = useSession()
+  const isAdmin = (session?.user as any)?.role === 'admin'
   const [cfg,      setCfg]      = useState<AutonomousConfig | null>(null)
   const [history,  setHistory]  = useState<LoopAction[]>([])
   const [totalRuns,setTotalRuns]= useState(0)
@@ -738,6 +808,9 @@ export default function AutonomousPage() {
           ))}
         </ol>
       </div>
+
+      {/* ── Autonomy guardrails + effectiveness metrics ── */}
+      <AutonomyGuardrails isAdmin={isAdmin} />
 
       {/* ── AI Remediation Plans (L5) ── */}
       <AiPlansSection />

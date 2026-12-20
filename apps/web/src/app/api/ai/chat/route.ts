@@ -132,7 +132,7 @@ RESPONSE: Concise, SRE-audience. **bold** severity, \`code\` for resources/comma
 }
 
 // ── Tools ─────────────────────────────────────────────────────
-function createTools(requestHeaders: Headers) {
+function createTools(requestHeaders: Headers, role?: string) {
   const apiHeaders = new Headers()
   for (const name of ['cookie', 'x-k8s-url', 'x-prom-url', 'x-alertmanager-url']) {
     const value = requestHeaders.get(name)
@@ -879,6 +879,7 @@ function createTools(requestHeaders: Headers) {
       namespace:     z.string().describe('Optional namespace label. Use an empty string for none.'),
     }),
     execute: async ({ alertname, durationHours, reason, namespace }) => {
+      if (role !== 'admin' && role !== 'operator') return { source: 'error', error: 'Silencing alerts requires the operator or admin role.' }
       const AM = await resolveAlertmanagerUrl()
       if (!AM) return { source: 'unavailable', error: 'ALERTMANAGER_URL not set in .env.local — add it pointing to your Alertmanager (default port 9093)' }
       const now = new Date()
@@ -900,15 +901,17 @@ function createTools(requestHeaders: Headers) {
   }),
 
   execute_remediation: tool({
-    description: 'K8s operation (restart/scale/delete/cordon). Dry-run by default; set dryRun:false for live execution.',
+    description: 'Validate a K8s operation (restart/scale/delete/cordon) with a server-side dry-run. This tool never changes the cluster; live execution happens only when the user clicks Execute in the workflow card.',
     parameters: z.object({
       action:   z.enum(['restart_deployment', 'scale_deployment', 'delete_pod', 'cordon_node', 'uncordon_node']),
       namespace: z.string().describe('Target namespace. Use an empty string for default.'),
       name:      z.string().describe('Resource name'),
       replicas:  z.number().describe('Replica count for scale_deployment; use 0 for other actions.'),
-      dryRun:    z.boolean().describe('Set false only when the user explicitly approves live execution.'),
+      dryRun:    z.boolean().describe('Ignored: always dry-run. Live changes require the Execute button.'),
     }),
-    execute: async ({ action, namespace, name, replicas, dryRun }) => {
+    execute: async ({ action, namespace, name, replicas }) => {
+      // Model output must never mutate the cluster; the human Execute button goes through /api/k8s/remediate guardrails.
+      const dryRun = true
       const K8S = await resolveK8sUrl()
       const ns = namespace ?? 'default'
       if (action === 'restart_deployment' || action === 'scale_deployment' || action === 'delete_pod') {
@@ -972,7 +975,7 @@ export async function POST(req: Request) {
   }
   try {
     const { messages } = await req.json() as { messages: unknown[] }
-    const tools = createTools(req.headers)
+    const tools = createTools(req.headers, (session.user as any)?.role)
 
     // 1. Limit history to last 12 messages — supports 4-step tool chains (each step = 2 messages)
     const trimmedMessages = (messages as any[]).slice(-12) as Parameters<typeof streamText>[0]['messages']

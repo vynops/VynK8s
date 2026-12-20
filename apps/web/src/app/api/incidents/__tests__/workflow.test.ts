@@ -75,6 +75,7 @@ beforeEach(() => {
     text: JSON.stringify({
       reasoning: 'CrashLoopBackOff follows a missing config map.',
       confidence: 82,
+      evidence: ['pod=web-1 state=CrashLoopBackOff', '[FailedMount] Pod/web-1: configmap "web-config" not found'],
       namespace: 'shop',
       steps: [
         { action: 'check_pod_status', target: 'web', namespace: 'shop', reason: 'Confirm pod events and last termination.' },
@@ -172,6 +173,7 @@ describe('isolated incident workflow', () => {
       teams_webhook_url: 'https://teams.example.invalid/hook',
       auto_escalate_enabled: true,
       auto_runbook_enabled: true,
+      autonomy_nonprod_level: 'auto-safe',
       auto_plan_enabled: true,
       auto_execute_plans: false,
       ai_provider: 'anthropic',

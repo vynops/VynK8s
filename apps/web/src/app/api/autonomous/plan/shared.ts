@@ -70,6 +70,15 @@ export interface RemediationPlan {
   reminderSentAt?: string
   results?:      { step: string; ok: boolean; output: string }[]
   namespace:     string
+  /** Facts from the cluster the diagnosis is based on (Phase 4). */
+  evidence?:     string[]
+  /** Who/what is affected, in plain words. */
+  impact?:       string
+  environment?:  'production' | 'non-production'
+  /** Why VynK8s did or did not fix it on its own. */
+  autoDecision?: string
+  verification?: { status: 'verifying' | 'healthy' | 'degraded' | 'rolled_back' | 'skipped'; checkedAt: string; detail: string }
+  feedback?:     { helpful: boolean; note?: string; by: string; at: string }
 }
 
 export function readPlans(): RemediationPlan[] {

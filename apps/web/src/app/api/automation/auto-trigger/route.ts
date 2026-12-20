@@ -7,6 +7,7 @@ import { manualStore, buildAutoIncidents, persistStore } from '@/app/api/inciden
 import type { IncidentDoc }                              from '@/app/api/incidents/shared'
 import { resolveK8sUrl, K8S_TIMEOUT_MS }                from '@/lib/cluster'
 import { internalFetch }                                from '@/lib/internal'
+import { autonomyLevelFor, getAutonomyPolicy }          from '@/lib/autonomy-policy'
 
 const DATA_DIR = join(process.cwd(), 'data')
 const LOG_FILE = join(DATA_DIR, 'automation.log.jsonl')
@@ -119,6 +120,17 @@ export async function POST(req: Request) {
       }
     }
   } catch { /* non-critical ? use default */ }
+
+  // Runbooks can change the cluster, so they follow the same autonomy policy as every other automatic action.
+  const policy = getAutonomyPolicy(cfg)
+  if (policy.killSwitch || autonomyLevelFor('run_runbook', defaultNamespace, policy) !== 'auto-safe') {
+    return NextResponse.json({
+      ok: true, skipped: true,
+      reason: policy.killSwitch
+        ? 'Autonomy kill switch is on'
+        : `Autonomy level for namespace "${defaultNamespace}" is not auto-safe; runbooks are not run automatically`,
+    })
+  }
 
   for (const inc of open) {
     // Find first matching pattern

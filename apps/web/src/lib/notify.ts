@@ -4,6 +4,8 @@
  * Delivery failures are returned; notification-history write failures propagate.
  */
 import { readConfig, appendNotifLog } from '@/app/api/settings/config/shared'
+import { type ActionCard, cardText, slackCardBlocks } from '@/lib/action-card'
+import { sendSmtpMail } from '@/lib/smtp'
 
 export interface NotifyIncidentPayload {
   id:       string
@@ -13,6 +15,8 @@ export interface NotifyIncidentPayload {
   state:    string
   url?:     string
   detail?:  string   // e.g. which workloads the incident's alerts point at
+  /** What / why / fix / exact steps / what VynK8s will do. */
+  card?:    ActionCard
 }
 
 const SEV_EMOJI: Record<string, string> = {
@@ -69,6 +73,23 @@ function eventLabel(event: string): string {
   return event.replace(/^incident\./, 'Incident ').replace(/[._]/g, ' ')
 }
 
+/** Plain-text SMTP delivery; false on any failure so the caller logs it like other channels. */
+export async function sendEmail(cfg: ReturnType<typeof readConfig>, to: string, subject: string, text: string): Promise<boolean> {
+  try {
+    const user = cfg.smtp_user || process.env.SMTP_USER || ''
+    await sendSmtpMail({
+      host: cfg.smtp_host || process.env.SMTP_HOST || '',
+      port: Number(cfg.smtp_port || process.env.SMTP_PORT || 587),
+      user: user || undefined,
+      pass: cfg.smtp_pass || process.env.SMTP_PASS || '',
+      from: cfg.smtp_from || process.env.SMTP_FROM || user,
+    }, to.split(/[,;]/).map(a => a.trim()).filter(Boolean), subject, text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Dispatch an incident notification to all configured channels.
  * Respects per-severity `notify_on` settings and records delivery attempts.
@@ -104,6 +125,7 @@ export async function notifyIncident(incident: NotifyIncidentPayload, event = 'i
             blocks: [
               { type: 'header', text: { type: 'plain_text', text: headerText } },
               { type: 'section', text: { type: 'mrkdwn', text: bodyText } },
+              ...(incident.card ? slackCardBlocks(incident.card) : []),
               {
                 type: 'section',
                 fields: [
@@ -127,9 +149,22 @@ export async function notifyIncident(incident: NotifyIncidentPayload, event = 'i
     }
 
     const teamsUrl = cfg.teams_webhook_url || process.env.TEAMS_WEBHOOK_URL || ''
+    const plainDetail = `${incident.title}\n${incident.id} | ${incident.service} | ${incident.state}${incident.detail ? `\nAffected: ${incident.detail}` : ''}${incident.card ? `\n\n${cardText(incident.card)}` : ''}`
     if (enabled('teams') && teamsUrl.startsWith('https://')) {
       configured.push('teams')
-      if (!channels.includes('teams') && await deliver(teamsUrl, teamsPayload(headerText, `${incident.title}\n${incident.id} | ${incident.service} | ${incident.state}${incident.detail ? `\nAffected: ${incident.detail}` : ''}`, incident.url), 'teams', attempts)) channels.push('teams')
+      if (!channels.includes('teams') && await deliver(teamsUrl, teamsPayload(headerText, plainDetail, incident.card?.reviewUrl ?? incident.url), 'teams', attempts)) channels.push('teams')
+    }
+
+    // ── Email (SMTP) ─────────────────────────────────────────
+    const emailTo = cfg.alert_email || process.env.ALERT_EMAIL || ''
+    const smtpHost = cfg.smtp_host || process.env.SMTP_HOST || ''
+    if (enabled('email') && emailTo && smtpHost) {
+      configured.push('email')
+      if (!channels.includes('email')) {
+        const sent = await sendEmail(cfg, emailTo, headerText, `${plainDetail}${incident.url ? `\n\nOpen: ${incident.url}` : ''}`)
+        attempts.push({ channel: 'email', attempt: 1, ok: sent })
+        if (sent) channels.push('email')
+      }
     }
 
     // ── Generic webhook ──────────────────────────────────────

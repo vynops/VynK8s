@@ -54,10 +54,15 @@ async function fakeFetch(input: unknown, init?: RequestInit) {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('fetch', vi.fn(fakeFetch))
+  vi.stubEnv('CRON_SECRET', 'test-secret')
   highRestartMetric = false
   rmSync(join(sandbox, 'data/autoheal.log.jsonl'), { force: true })
+  rmSync(join(sandbox, 'data/autonomy.ledger.jsonl'), { force: true })
   config.current = {}
 })
+
+const LIVE = { autonomous_enabled: true, autonomous_dry_run: false, autonomy_nonprod_level: 'auto-safe' }
+const healRequest = () => new Request('http://localhost/api/ai/insights?heal=1', { headers: { 'x-internal-secret': 'test-secret' } })
 
 afterAll(() => {
   vi.unstubAllGlobals()
@@ -89,19 +94,39 @@ describe('crash-loop auto-restart gating', () => {
     expect(patches).not.toHaveBeenCalled()
   })
 
-  it('restarts and audits only when enabled and live', async () => {
-    config.current = { autonomous_enabled: true, autonomous_dry_run: false }
-    const body = await (await GET()).json()
+  it('restarts and audits only when enabled, live, triggered by the loop and allowed by policy', async () => {
+    config.current = LIVE
+    const body = await (await GET(healRequest())).json()
     expect(patches).toHaveBeenCalledTimes(1)
     expect(body.autoHealed).toHaveLength(1)
     expect(appendAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'autonomous.auto_heal', user: 'autonomous-agent' }))
   })
 
+  it('never heals from a plain dashboard GET, even when live', async () => {
+    config.current = LIVE
+    await GET(new Request('http://localhost/api/ai/insights?heal=1'))
+    await GET()
+    expect(patches).not.toHaveBeenCalled()
+  })
+
+  it('respects the autonomy level, kill switch and production namespaces', async () => {
+    for (const cfg of [
+      { autonomous_enabled: true, autonomous_dry_run: false },
+      { ...LIVE, autonomy_kill_switch: true },
+      { ...LIVE, autonomy_prod_namespaces: 'shop' },
+    ]) {
+      config.current = cfg
+      const body = await (await GET(healRequest())).json()
+      expect(body.autoHealSkipped).toEqual(['shop/web'])
+    }
+    expect(patches).not.toHaveBeenCalled()
+  })
+
   it('stops after the per-workload cap and notifies including Teams', async () => {
-    config.current = { autonomous_enabled: true, autonomous_dry_run: false, teams_webhook_url: 'https://teams.test/hook', alert_routing: { critical: ['teams'] } }
+    config.current = { ...LIVE, teams_webhook_url: 'https://teams.test/hook', alert_routing: { critical: ['teams'] } }
     const line = JSON.stringify({ ts: new Date().toISOString(), key: 'shop/web' }) + '\n'
     appendFileSync(join(sandbox, 'data/autoheal.log.jsonl'), line.repeat(3))
-    const body = await (await GET()).json()
+    const body = await (await GET(healRequest())).json()
     expect(patches).not.toHaveBeenCalled()
     expect(body.healExhausted).toEqual(['shop/web'])
     expect(teamsPosts).toHaveBeenCalledTimes(1)

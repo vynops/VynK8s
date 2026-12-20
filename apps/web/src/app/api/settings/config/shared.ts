@@ -47,6 +47,14 @@ export interface RuntimeConfig {
   auto_execute_threshold?: number
   /** Highest action risk a plan may contain and still auto-execute; default 'low'. */
   auto_execute_max_risk?: 'low' | 'medium' | 'high'
+  /** Stops every automatic change immediately; human-approved actions still work. */
+  autonomy_kill_switch?: boolean
+  autonomy_prod_level?: 'notify' | 'approve' | 'auto-safe'
+  autonomy_nonprod_level?: 'notify' | 'approve' | 'auto-safe'
+  /** Comma-separated namespace names/globs treated as production, e.g. "prod,production,*-prod". */
+  autonomy_prod_namespaces?: string
+  autonomy_max_auto_actions_per_hour?: number
+  autonomy_verify_seconds?: number
 }
 
 export function readConfig(): RuntimeConfig {

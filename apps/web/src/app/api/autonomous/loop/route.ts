@@ -13,6 +13,8 @@ import {
 import { resolveK8sUrl , K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { hasInternalSecret, internalFetch } from '@/lib/internal'
 import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
+import { allowAutoAction, recordAutoAction } from '@/lib/autonomy-ledger'
+import { checkScaleChange } from '@/lib/autonomy-policy'
 
 const SLACK = (process.env.SLACK_WEBHOOK_URL ?? '')
 
@@ -337,7 +339,7 @@ async function runLoop(req: Request) {
   // 3. Fetch live AI insights
   let insights: any[] = []
   try {
-    const r = await internalFetch('/api/ai/insights', { method: 'GET', timeoutMs: 20000 })
+    const r = await internalFetch('/api/ai/insights?heal=1', { method: 'GET', timeoutMs: 20000 })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     insights = (await r.json()).insights ?? []
   } catch (e: any) {
@@ -426,7 +428,17 @@ async function runLoop(req: Request) {
       continue
     }
 
-    // Live execution
+    // Live execution: the autonomy policy (level, kill switch, safe-action catalogue, hourly budget) has the final say.
+    const autoGate = allowAutoAction(action, namespace)
+    if (!autoGate.ok) {
+      if (Date.now() - (dryRunSeen.get(`blocked:${cooldownKey}`) ?? 0) < COOLDOWN_MS) continue
+      dryRunSeen.set(`blocked:${cooldownKey}`, Date.now())
+      entry.result = 'blocked'
+      entry.error  = autoGate.reason
+      appendLog(entry)
+      actions.push(entry)
+      continue
+    }
     try {
       const wl = await resolveWorkload(rawName, namespace)
       if (!wl) {
@@ -446,26 +458,29 @@ async function runLoop(req: Request) {
           const currentReplicas: number = dep?.spec?.replicas ?? 1
           const targetReplicas = parseTargetReplicas(ins, currentReplicas)
           const scalePolicy = checkReplicaScale(namespace, targetReplicas)
-          if (!scalePolicy.ok) {
+          const scaleStep = checkScaleChange(currentReplicas, targetReplicas)
+          if (!scalePolicy.ok || !scaleStep.ok) {
             entry.result = 'blocked'
-            entry.error = scalePolicy.error
+            entry.error = scalePolicy.ok ? (scaleStep as { reason: string }).reason : scalePolicy.error
             appendLog(entry)
             actions.push(entry)
             continue
           }
           await scaleWorkload(wl.kind, deployName, namespace, targetReplicas)
           ;(entry as any).targetReplicas = targetReplicas
-          entry.insight = `${entry.insight} (${currentReplicas}?${targetReplicas} replicas)`
+          entry.insight = `${entry.insight} (${currentReplicas}->${targetReplicas} replicas)`
         }
         actionCooldown.set(cooldownKey, Date.now())
+        recordAutoAction({ source: 'autonomous.loop', action, namespace, target: deployName })
         entry.result = 'ok'
         await slackNotify(
-          `?? *VynK8s Auto-Heal*\n` +
-          `? Action: \`${action}\`\n` +
-          `? Target: \`${namespace}/${deployName}\`\n` +
-          `? Confidence: ${confidence}% (threshold: ${effectiveThresh}%)\n` +
-          `? Trigger: ${ins.title}\n` +
-          `? Pattern: \`${patternKey}\``,
+          `*VynK8s Auto-Heal*\n` +
+          `- Action: \`${action}\`\n` +
+          `- Target: \`${namespace}/${deployName}\`\n` +
+          `- Confidence: ${confidence}% (threshold: ${effectiveThresh}%)\n` +
+          `- Trigger: ${ins.title}\n` +
+          `- Pattern: \`${patternKey}\`\n` +
+          `- Stop further auto-actions: turn on the kill switch in VynK8s > Autonomous`,
         )
         appendAuditLog({
           ts:     new Date().toISOString(),
@@ -533,9 +548,18 @@ async function runLoop(req: Request) {
           entry.error  = `Daily limit of ${STUCK_TERMINATING_MAX_PER_24H} stuck-pod cleanups reached; manual investigation needed.`
           appendLog(entry); actions.push(entry); continue
         }
+        const stuckGate = allowAutoAction(STUCK_TERMINATING_ACTION, namespace)
+        if (!stuckGate.ok) {
+          if (Date.now() - (dryRunSeen.get(`blocked:${targetKey}`) ?? 0) < STUCK_TERMINATING_COOLDOWN_MS) continue
+          dryRunSeen.set(`blocked:${targetKey}`, Date.now())
+          entry.result = 'blocked'
+          entry.error  = stuckGate.reason
+          appendLog(entry); actions.push(entry); continue
+        }
 
         try {
           await forceDeleteStuckPod(namespace, podName)
+          recordAutoAction({ source: 'autonomous.loop', action: STUCK_TERMINATING_ACTION, namespace, target: podName })
           entry.result = 'ok'
           dailyCount++
           await slackNotify(

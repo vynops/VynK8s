@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { auth }          from '@/lib/auth'
 import { assertAdmin } from '@/lib/rbac'
 import { readConfig, writeConfig, appendAuditLog } from '@/app/api/settings/config/shared'
-import { AUTONOMY_LEVELS, getAutonomyPolicy, type AutonomyLevel } from '@/lib/autonomy-policy'
+import { AUTONOMY_LEVELS, getAutonomyPolicy, isProductionEnvironment, type AutonomyLevel } from '@/lib/autonomy-policy'
+import { listClusterTargets } from '@/lib/cluster'
 
 export async function GET() {
   const session = await auth()
@@ -19,6 +20,7 @@ export async function GET() {
     prodLevel:             policy.prodLevel,
     nonProdLevel:          policy.nonProdLevel,
     prodNamespaces:        policy.prodPatterns.join(','),
+    clusters:              listClusterTargets().map(c => ({ name: c.name, environment: c.environment, production: isProductionEnvironment(c.environment) })),
     maxAutoActionsPerHour: policy.maxAutoActionsPerHour,
     verifySeconds:         policy.verifySeconds,
   })
@@ -52,8 +54,10 @@ export async function POST(req: Request) {
     set('autonomy_nonprod_level', body.nonProdLevel)
   }
   if (typeof body.prodNamespaces === 'string') {
-    const cleaned = body.prodNamespaces.split(',').map((p: string) => p.trim().toLowerCase()).filter((p: string) => /^[a-z0-9*.-]{1,63}$/.test(p))
-    if (!cleaned.length) return NextResponse.json({ error: 'prodNamespaces needs at least one valid name or pattern' }, { status: 400 })
+    // Optional: extra namespaces treated as production inside non-production clusters. Empty clears the list.
+    const parts   = body.prodNamespaces.split(',').map((p: string) => p.trim().toLowerCase()).filter(Boolean)
+    const cleaned = parts.filter((p: string) => /^[a-z0-9*.-]{1,63}$/.test(p))
+    if (cleaned.length !== parts.length) return NextResponse.json({ error: 'Extra prod namespaces may contain only letters, digits, ".", "-" and "*"' }, { status: 400 })
     set('autonomy_prod_namespaces', cleaned.join(','))
   }
   if (Number.isInteger(body.maxAutoActionsPerHour)) set('autonomy_max_auto_actions_per_hour', Math.max(0, Math.min(50, body.maxAutoActionsPerHour)))

@@ -80,6 +80,30 @@ export const resolveLokiUrl         = () => resolveHeader('x-loki-url',         
 export const resolveJaegerUrl       = () => resolveHeader('x-jaeger-url',       'jaegerUrl',       'JAEGER_QUERY_URL', 'http://localhost:16686')
 export const resolveGrafanaUrl      = () => resolveHeader('x-grafana-url',      'grafanaUrl',      'GRAFANA_URL')
 
+export interface ClusterTarget { url: string; name: string; environment: string }
+
+/** Registered cluster targets (Settings → Clusters) with their Environment field. */
+export function listClusterTargets(): ClusterTarget[] {
+  try {
+    const file = join(process.cwd(), 'data', 'clusters.json')
+    if (!existsSync(file)) return []
+    const clusters: Array<{ k8sUrl?: string; name?: string; environment?: string }> = JSON.parse(readFileSync(file, 'utf8'))
+    return clusters.map(c => ({ url: trimSlash(c.k8sUrl ?? ''), name: c.name ?? c.k8sUrl ?? 'unnamed', environment: c.environment || 'unknown' }))
+  } catch { return [] }
+}
+
+/** Registered cluster behind a K8s API URL. Unregistered clusters report environment "unknown" (treated as production). */
+export function clusterTargetFor(k8sUrl: string): ClusterTarget {
+  const url = trimSlash(k8sUrl ?? '')
+  const match = url ? listClusterTargets().find(c => c.url === url) : undefined
+  return match ? { ...match, url } : { url, name: url || 'unknown', environment: 'unknown' }
+}
+
+/** The cluster this request targets (selected cluster header, else the default cluster). */
+export async function resolveClusterTarget(): Promise<ClusterTarget> {
+  return clusterTargetFor(await resolveK8sUrl())
+}
+
 /**
  * Look up cluster metadata (name, provider, region) from clusters.json
  * by matching the resolved K8s URL. Returns null if not found.

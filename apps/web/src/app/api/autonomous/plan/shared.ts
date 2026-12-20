@@ -75,6 +75,8 @@ export interface RemediationPlan {
   /** Who/what is affected, in plain words. */
   impact?:       string
   environment?:  'production' | 'non-production'
+  /** Cluster the plan was generated for; approval executes only against this cluster. */
+  cluster?:      { url: string; name: string; environment: string }
   /** Why VynK8s did or did not fix it on its own. */
   autoDecision?: string
   verification?: { status: 'verifying' | 'healthy' | 'degraded' | 'rolled_back' | 'skipped'; checkedAt: string; detail: string }

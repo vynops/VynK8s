@@ -9,30 +9,43 @@ import { summarizePods, sanitizeLogTail } from '../plan-evidence'
 import { computeAutonomyMetrics } from '../autonomy-metrics'
 
 const policy = (over: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
-  ...getAutonomyPolicy({} as any), ...over,
+  ...getAutonomyPolicy({} as any, 'development'), prodPatterns: ['prod', '*-prod'], ...over,
 })
 
 describe('autonomy policy', () => {
-  it('defaults to notify everywhere with the standard prod patterns', () => {
-    const p = getAutonomyPolicy({} as any)
+  it('defaults to notify everywhere, with no extra prod namespaces', () => {
+    const p = getAutonomyPolicy({} as any, 'staging')
     expect(p.prodLevel).toBe('notify')
     expect(p.nonProdLevel).toBe('notify')
     expect(p.killSwitch).toBe(false)
+    expect(p.prodPatterns).toEqual([])
+    expect(p.productionCluster).toBe(false)
     expect(getAutonomyPolicy({ autonomy_prod_level: 'yolo' } as any).prodLevel).toBe('notify')
   })
 
-  it('matches production namespaces by glob', () => {
+  it('takes production from the cluster Environment; unknown or missing counts as production', () => {
+    for (const env of ['production', 'unknown', '', undefined, 'qa']) expect(getAutonomyPolicy({} as any, env).productionCluster).toBe(true)
+    for (const env of ['staging', 'development', 'lab', 'Lab']) expect(getAutonomyPolicy({} as any, env).productionCluster).toBe(false)
+    const prodCluster = getAutonomyPolicy({ autonomy_prod_level: 'approve', autonomy_nonprod_level: 'approve' } as any, 'production')
+    expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'anything' }], 'operator', prodCluster).ok).toBe(false)
+    expect(checkHumanApproval([{ action: 'cordon_node', namespace: '' }], 'operator', prodCluster).ok).toBe(false)
+    expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'anything' }], 'admin', prodCluster).ok).toBe(true)
+  })
+
+  it('matches extra production namespaces by glob', () => {
     const pats = ['prod', 'production', '*-prod']
     expect(isProductionNamespace('payments-prod', pats)).toBe(true)
     expect(isProductionNamespace('PROD', pats)).toBe(true)
     expect(isProductionNamespace('prod-tools', pats)).toBe(false)
     expect(isProductionNamespace('staging', pats)).toBe(false)
+    expect(isProductionNamespace('prod', [])).toBe(false)
   })
 
   it('auto-executes only catalogue actions at auto-safe level, outside the kill switch', () => {
     const auto = policy({ nonProdLevel: 'auto-safe', prodLevel: 'auto-safe' })
     expect(checkAutoExecution('restart_deployment', 'dev', auto).ok).toBe(true)
-    expect(checkAutoExecution('restart_deployment', 'shop-prod', auto).ok).toBe(false)   // prod gate = approve
+    expect(checkAutoExecution('restart_deployment', 'shop-prod', auto).ok).toBe(false)   // extra prod namespace: gate = approve
+    expect(checkAutoExecution('restart_deployment', 'dev', { ...auto, productionCluster: true }).ok).toBe(false) // prod cluster
     expect(checkAutoExecution('patch_memory_limit', 'dev', auto).ok).toBe(false)        // approval-only
     expect(checkAutoExecution('drop_database', 'dev', auto).ok).toBe(false)             // unknown = never
     expect(checkAutoExecution('restart_deployment', 'dev', { ...auto, killSwitch: true }).ok).toBe(false)
@@ -40,13 +53,14 @@ describe('autonomy policy', () => {
     expect(checkAutoExecution('check_pod_status', 'prod', { ...auto, killSwitch: true }).ok).toBe(true) // read-only
   })
 
-  it('human approval: notify blocks, prod and node actions need admin, unknown never runs', () => {
+  it('human approval: notify blocks, prod needs admin, node actions follow the cluster, unknown never runs', () => {
     const approve = policy({ prodLevel: 'approve', nonProdLevel: 'approve' })
     expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'dev' }], 'operator', policy()).ok).toBe(false)
     expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'dev' }], 'operator', approve).ok).toBe(true)
     expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'prod' }], 'operator', approve).ok).toBe(false)
     expect(checkHumanApproval([{ action: 'restart_deployment', namespace: 'prod' }], 'admin', approve).ok).toBe(true)
-    expect(checkHumanApproval([{ action: 'cordon_node', namespace: 'dev' }], 'operator', approve).ok).toBe(false)
+    expect(checkHumanApproval([{ action: 'cordon_node', namespace: 'prod' }], 'operator', approve).ok).toBe(true)   // non-prod cluster
+    expect(checkHumanApproval([{ action: 'cordon_node', namespace: '' }], 'operator', { ...approve, productionCluster: true }).ok).toBe(false)
     expect(checkHumanApproval([{ action: 'drop_database', namespace: 'dev' }], 'admin', approve).ok).toBe(false)
     expect(checkHumanApproval([{ action: 'check_pod_status', namespace: 'prod' }], 'viewer', approve).ok).toBe(false)
   })
@@ -85,6 +99,10 @@ describe('action card', () => {
     expect(card.manualSteps).toContain('kubectl rollout restart deployment/web -n shop')
     expect(card.reviewUrl).toBe('https://k8s.example/autonomous?plan=p1')
     expect(card.environment).toBe('non-production')
+    expect(card.where).toBe('namespace "shop"')
+    const onProd = buildActionCard({ ...plan, cluster: { url: 'u', name: 'main', environment: 'production' } }, policy({ productionCluster: true }))
+    expect(onProd.where).toBe('Cluster "main" (production), namespace "shop"')
+    expect(onProd.environment).toBe('production')
   })
 
   it('keeps every Slack text block under 3000 characters', () => {

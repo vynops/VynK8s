@@ -10,9 +10,13 @@ const sandbox = await vi.hoisted(async () => {
   return root
 })
 const config = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
+const clusterEnv = vi.hoisted(() => ({ current: 'development' }))
 
 vi.mock('next/server', () => ({ NextResponse: { json: (body: unknown) => new Response(JSON.stringify(body)) } }))
-vi.mock('@/lib/cluster', () => ({ resolveK8sUrl: async () => 'http://k8s.test', resolvePromUrl: async () => 'http://prom.test', K8S_TIMEOUT_MS: 100 }))
+vi.mock('@/lib/cluster', () => ({
+  resolveK8sUrl: async () => 'http://k8s.test', resolvePromUrl: async () => 'http://prom.test', K8S_TIMEOUT_MS: 100,
+  resolveClusterTarget: async () => ({ url: 'http://k8s.test', name: 'test', environment: clusterEnv.current }),
+}))
 vi.mock('@/app/api/incidents/shared', () => ({ manualStore: new Map() }))
 vi.mock('@/lib/notify', () => ({ teamsPayload: (title: string, detail: string) => ({ title, detail }) }))
 vi.mock('@/app/api/settings/config/shared', () => ({ readConfig: () => config.current, appendNotifLog: vi.fn(), appendAuditLog: vi.fn() }))
@@ -59,6 +63,7 @@ beforeEach(() => {
   rmSync(join(sandbox, 'data/autoheal.log.jsonl'), { force: true })
   rmSync(join(sandbox, 'data/autonomy.ledger.jsonl'), { force: true })
   config.current = {}
+  clusterEnv.current = 'development'
 })
 
 const LIVE = { autonomous_enabled: true, autonomous_dry_run: false, autonomy_nonprod_level: 'auto-safe' }
@@ -109,13 +114,16 @@ describe('crash-loop auto-restart gating', () => {
     expect(patches).not.toHaveBeenCalled()
   })
 
-  it('respects the autonomy level, kill switch and production namespaces', async () => {
-    for (const cfg of [
-      { autonomous_enabled: true, autonomous_dry_run: false },
-      { ...LIVE, autonomy_kill_switch: true },
-      { ...LIVE, autonomy_prod_namespaces: 'shop' },
-    ]) {
+  it('respects the autonomy level, kill switch, production cluster and extra production namespaces', async () => {
+    for (const [cfg, env] of [
+      [{ autonomous_enabled: true, autonomous_dry_run: false }, 'development'],
+      [{ ...LIVE, autonomy_kill_switch: true }, 'development'],
+      [{ ...LIVE, autonomy_prod_namespaces: 'shop' }, 'development'],
+      [LIVE, 'production'],
+      [LIVE, 'unknown'],
+    ] as const) {
       config.current = cfg
+      clusterEnv.current = env
       const body = await (await GET(healRequest())).json()
       expect(body.autoHealSkipped).toEqual(['shop/web'])
     }

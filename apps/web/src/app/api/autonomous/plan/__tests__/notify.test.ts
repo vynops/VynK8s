@@ -15,7 +15,10 @@ const incident = (id: string, severity: string) => ({ id, title: `Title ${id}`, 
 vi.mock('next/server', () => ({ NextResponse: { json: (body: unknown) => new Response(JSON.stringify(body)) } }))
 vi.mock('@/lib/rbac', () => ({ assertOperator: vi.fn().mockResolvedValue(null), assertSession: vi.fn().mockResolvedValue(null) }))
 vi.mock('@/lib/internal', () => ({ hasInternalSecret: () => true, internalFetch: vi.fn() }))
-vi.mock('@/lib/cluster', () => ({ resolveK8sUrl: async () => null, K8S_TIMEOUT_MS: 100 }))
+vi.mock('@/lib/cluster', () => ({
+  resolveK8sUrl: async () => null, K8S_TIMEOUT_MS: 100,
+  resolveClusterTarget: async () => ({ url: '', name: 'unknown', environment: 'unknown' }),
+}))
 vi.mock('@/lib/notify', () => ({ notifyIncident: vi.fn().mockResolvedValue({ ok: true, channels: ['slack'], status: 'delivered' }) }))
 vi.mock('@/app/api/settings/config/shared', () => ({ readConfig: () => ({ auto_plan_enabled: true }) }))
 vi.mock('@/app/api/incidents/shared', () => ({

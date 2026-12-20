@@ -11,7 +11,7 @@ import { readPlans, updatePlan, ACTION_VOCAB, exceedsAutoRisk } from '@/app/api/
 import { readConfig, appendAuditLog }                    from '@/app/api/settings/config/shared'
 import { hasInternalSecret }                              from '@/lib/internal'
 import type { RemediationPlan }                          from '@/app/api/autonomous/plan/shared'
-import { resolveK8sUrl, K8S_TIMEOUT_MS }                from '@/lib/cluster'
+import { clusterTargetFor, isRegisteredUrl, resolveK8sUrl, K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { auth }                                          from '@/lib/auth'
 import { assertOperator }                                from '@/lib/rbac'
 import { checkNamespaceMutation, checkReplicaScale, checkWorkloadManifest } from '@/lib/k8s-write-policy'
@@ -252,7 +252,7 @@ async function notifyPlan(plan: RemediationPlan, event: string, title: string, s
     service:  plan.service,
     state,
     url:      `${appBase()}/autonomous?plan=${encodeURIComponent(plan.id)}`,
-    card:     buildActionCard(plan, getAutonomyPolicy(readConfig()), appBase()),
+    card:     buildActionCard(plan, getAutonomyPolicy(readConfig(), plan.cluster?.environment), appBase()),
   }, event).catch(() => undefined)
 }
 
@@ -305,8 +305,15 @@ export async function POST(
     return NextResponse.json({ error: `Plan already ${plan.status === 'done' ? 'done' : 'executing'}` }, { status: 409 })
   }
 
+  // Execute against the cluster the plan was made for, never whichever cluster the browser has selected now.
+  const K8S = plan.cluster?.url ?? await resolveK8sUrl()
+  if (plan.cluster?.url && !isRegisteredUrl(K8S, 'k8sUrl', 'K8S_API_URL')) {
+    return NextResponse.json({ error: `Cluster "${plan.cluster.name}" is no longer registered; this plan cannot be executed.` }, { status: 409 })
+  }
+
   const cfg    = readConfig()
-  const policy = getAutonomyPolicy(cfg)
+  // Environment is re-read so a cluster re-labelled as production since the plan was made gets the stricter rules.
+  const policy = getAutonomyPolicy(cfg, clusterTargetFor(K8S).environment)
   const stepsWithNs = plan.steps.map(s => ({ action: s.action, namespace: s.namespace || plan.namespace }))
   const mutating = stepsWithNs.filter(s => isMutatingAction(s.action))
 
@@ -323,7 +330,6 @@ export async function POST(
     if (!approval.ok) return NextResponse.json({ error: approval.reason }, { status: 403 })
   }
 
-  const K8S = await resolveK8sUrl()
   if (!K8S) return NextResponse.json({ error: 'K8S_API_URL not configured' }, { status: 503 })
 
   const approvedBy = isAutoApprove ? 'system' : ((session?.user as any)?.email ?? 'operator')

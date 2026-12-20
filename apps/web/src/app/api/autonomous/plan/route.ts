@@ -18,7 +18,7 @@ import { NextResponse }                                  from 'next/server'
 import { readConfig }                                    from '@/app/api/settings/config/shared'
 import { manualStore, buildAutoIncidents }               from '@/app/api/incidents/shared'
 import type { IncidentDoc }                              from '@/app/api/incidents/shared'
-import { resolveK8sUrl, K8S_TIMEOUT_MS }                from '@/lib/cluster'
+import { resolveClusterTarget, resolveK8sUrl, K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { assertOperator, assertSession }                from '@/lib/rbac'
 import { hasInternalSecret, internalFetch }              from '@/lib/internal'
 import { notifyIncident }                                from '@/lib/notify'
@@ -317,7 +317,8 @@ export async function POST(req: Request) {
 
     if (!result || result.confidence === 0) continue
 
-    const policy = getAutonomyPolicy(cfg)
+    const clusterTarget = await resolveClusterTarget()
+    const policy = getAutonomyPolicy(cfg, clusterTarget.environment)
     const planNs = result.namespace
     const mutatingSteps = result.steps.filter(s => isMutatingAction(s.action))
     const isProd = isProductionTarget('', planNs, policy) || mutatingSteps.some(s => isProductionTarget(s.action, s.namespace || planNs, policy))
@@ -353,6 +354,7 @@ export async function POST(req: Request) {
       evidence:      result.evidence,
       impact:        result.impact,
       environment:   isProd ? 'production' : 'non-production',
+      cluster:       clusterTarget,
       ...(autoDecision ? { autoDecision } : {}),
     }
 
@@ -413,7 +415,7 @@ export async function POST(req: Request) {
       service:  p.service,
       state:    `pending approval (${p.confidence}% confidence)`,
       url:      `${appBase}/autonomous?plan=${encodeURIComponent(p.id)}`,
-      card:     buildActionCard(p, getAutonomyPolicy(cfg), appBase),
+      card:     buildActionCard(p, getAutonomyPolicy(cfg, p.cluster?.environment), appBase),
     }, 'plan.pending')
     planNotices++
   }

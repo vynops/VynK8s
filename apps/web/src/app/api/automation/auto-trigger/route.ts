@@ -5,7 +5,7 @@ import { readConfig }                                    from '@/app/api/setting
 import { assertOperator }                                from '@/lib/rbac'
 import { manualStore, buildAutoIncidents, persistStore } from '@/app/api/incidents/shared'
 import type { IncidentDoc }                              from '@/app/api/incidents/shared'
-import { resolveK8sUrl, K8S_TIMEOUT_MS }                from '@/lib/cluster'
+import { resolveClusterTarget, resolveK8sUrl, K8S_TIMEOUT_MS } from '@/lib/cluster'
 import { internalFetch }                                from '@/lib/internal'
 import { autonomyLevelFor, getAutonomyPolicy }          from '@/lib/autonomy-policy'
 
@@ -122,7 +122,7 @@ export async function POST(req: Request) {
   } catch { /* non-critical ? use default */ }
 
   // Runbooks can change the cluster, so they follow the same autonomy policy as every other automatic action.
-  const policy = getAutonomyPolicy(cfg)
+  const policy = getAutonomyPolicy(cfg, (await resolveClusterTarget()).environment)
   if (policy.killSwitch || autonomyLevelFor('run_runbook', defaultNamespace, policy) !== 'auto-safe') {
     return NextResponse.json({
       ok: true, skipped: true,

@@ -14,7 +14,10 @@ const auditLog = vi.hoisted(() => vi.fn())
 
 vi.mock('next/server', () => ({ NextResponse: { json: (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), { ...init, headers: { 'Content-Type': 'application/json' } }) } }))
 vi.mock('@/lib/rbac', () => ({ assertOperator: vi.fn().mockResolvedValue(null) }))
-vi.mock('@/lib/cluster', () => ({ resolveK8sUrl: async () => 'http://k8s.test', K8S_TIMEOUT_MS: 1000 }))
+vi.mock('@/lib/cluster', () => ({
+  resolveK8sUrl: async () => 'http://k8s.test', K8S_TIMEOUT_MS: 1000,
+  resolveClusterTarget: async () => ({ url: 'http://k8s.test', name: 'test', environment: 'development' }),
+}))
 vi.mock('@/lib/internal', () => ({
   hasInternalSecret: () => true,
   internalFetch: async (path: string) => {

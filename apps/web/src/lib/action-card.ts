@@ -10,6 +10,8 @@ import {
 
 export interface ActionCard {
   what:        string
+  /** Cluster and namespace, so engineers run the manual steps against the right kubectl context. */
+  where:       string
   why:         string
   impact:      string
   evidence:    string[]
@@ -23,7 +25,7 @@ export interface ActionCard {
 }
 
 type PlanLike = Pick<RemediationPlan, 'id' | 'incidentTitle' | 'reasoning' | 'confidence' | 'steps' | 'namespace'>
-  & Partial<Pick<RemediationPlan, 'evidence' | 'impact' | 'service' | 'autoDecision'>>
+  & Partial<Pick<RemediationPlan, 'evidence' | 'impact' | 'service' | 'autoDecision' | 'cluster'>>
 
 const RISK_RANK = { low: 0, medium: 1, high: 2 } as const
 
@@ -61,6 +63,7 @@ export function buildActionCard(plan: PlanLike, policy: AutonomyPolicy, baseUrl?
 
   return {
     what:        plan.incidentTitle,
+    where:       `${plan.cluster ? `Cluster "${plan.cluster.name}" (${plan.cluster.environment}), ` : ''}namespace "${ns}"`,
     why:         plan.reasoning || 'Root cause not determined.',
     impact:      plan.impact || (plan.service ? `Service "${plan.service}" in namespace "${ns}" may be degraded.` : `Workloads in namespace "${ns}" may be degraded.`),
     evidence:    (plan.evidence ?? []).slice(0, 6),
@@ -82,7 +85,7 @@ const clip = (text: string, max: number) => text.length > max ? `${text.slice(0,
 export function slackCardBlocks(card: ActionCard): object[] {
   const md = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text: clip(text, 2900) } })
   const blocks: object[] = [
-    md(`*What happened*\n${card.what}\n\n*Why (likely cause)*\n${card.why}\n\n*Impact*\n${card.impact}`),
+    md(`*What happened*\n${card.what}\n\n*Where*\n${card.where}\n\n*Why (likely cause)*\n${card.why}\n\n*Impact*\n${card.impact}`),
   ]
   if (card.evidence.length) blocks.push(md(`*Evidence*\n${card.evidence.map(e => `- ${e}`).join('\n')}`))
   blocks.push(md(`*Proposed fix* (risk: ${card.risk}, confidence: ${card.confidence}%, ${card.environment})\n${card.fix}`))
@@ -98,6 +101,7 @@ export function slackCardBlocks(card: ActionCard): object[] {
 export function cardText(card: ActionCard): string {
   return [
     `WHAT HAPPENED: ${card.what}`,
+    `WHERE: ${card.where}`,
     `WHY: ${card.why}`,
     `IMPACT: ${card.impact}`,
     ...(card.evidence.length ? ['EVIDENCE:', ...card.evidence.map(e => `- ${e}`)] : []),

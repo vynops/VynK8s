@@ -14,7 +14,10 @@ const internalFetchMock = vi.hoisted(() => vi.fn())
 const generateTextMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/server', () => ({ NextResponse: { json: (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), { ...init, headers: { 'Content-Type': 'application/json' } }) } }))
-vi.mock('@/lib/cluster', () => ({ resolvePromUrl: async () => 'https://prometheus.example.invalid', resolveK8sUrl: async () => 'http://k8s.test', K8S_TIMEOUT_MS: 100 }))
+vi.mock('@/lib/cluster', () => ({
+  resolvePromUrl: async () => 'https://prometheus.example.invalid', resolveK8sUrl: async () => 'http://k8s.test', K8S_TIMEOUT_MS: 100,
+  resolveClusterTarget: async () => ({ url: 'http://k8s.test', name: 'test', environment: 'development' }),
+}))
 vi.mock('@/lib/rbac', () => ({ assertSession: vi.fn().mockResolvedValue(null), assertOperator: vi.fn().mockResolvedValue(null), getSessionUserId: async () => 'test-operator' }))
 vi.mock('@/lib/auth', () => ({ auth: (handler: unknown) => handler }))
 vi.mock('@/lib/internal', () => ({ isInternalPath: (pathname: string) => pathname === '/api/incidents/worker', hasInternalSecret: (headers: Headers) => headers.get('authorization') === 'Bearer test-only', internalFetch: (...args: unknown[]) => internalFetchMock(...args) }))

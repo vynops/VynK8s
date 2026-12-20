@@ -6,12 +6,21 @@ import type { RuntimeConfig } from '@/app/api/settings/config/shared'
 
 export type AutonomyLevel = 'notify' | 'approve' | 'auto-safe'
 export const AUTONOMY_LEVELS: readonly AutonomyLevel[] = ['notify', 'approve', 'auto-safe']
-export const DEFAULT_PROD_NAMESPACES = 'prod,production,*-prod'
 export const DEFAULT_MAX_AUTO_ACTIONS_PER_HOUR = 3
 export const DEFAULT_VERIFY_SECONDS = 180
 
+/** Cluster environments (Settings → Clusters) that are NOT production. Anything else, including unknown, is production. */
+export const NON_PRODUCTION_ENVIRONMENTS: readonly string[] = ['staging', 'development', 'lab']
+
+export function isProductionEnvironment(environment: string | undefined): boolean {
+  return !NON_PRODUCTION_ENVIRONMENTS.includes((environment ?? '').trim().toLowerCase())
+}
+
 export interface AutonomyPolicy {
   killSwitch:            boolean
+  /** Set from the target cluster's Environment field; unknown or unregistered clusters count as production. */
+  productionCluster:     boolean
+  /** Optional extra namespaces treated as production inside a non-production cluster. Can only make rules stricter. */
   prodPatterns:          string[]
   prodLevel:             AutonomyLevel
   nonProdLevel:          AutonomyLevel
@@ -47,14 +56,16 @@ export type Decision = { ok: true } | { ok: false; reason: string }
 const asLevel = (value: unknown): AutonomyLevel =>
   AUTONOMY_LEVELS.includes(value as AutonomyLevel) ? value as AutonomyLevel : 'notify'
 
-export function getAutonomyPolicy(cfg: RuntimeConfig): AutonomyPolicy {
-  const patterns = (cfg.autonomy_prod_namespaces ?? DEFAULT_PROD_NAMESPACES)
+/** `clusterEnvironment` is the target cluster's Environment field; omitted or unknown means production. */
+export function getAutonomyPolicy(cfg: RuntimeConfig, clusterEnvironment?: string): AutonomyPolicy {
+  const patterns = (cfg.autonomy_prod_namespaces ?? '')
     .split(',').map(p => p.trim().toLowerCase()).filter(Boolean)
   const max = cfg.autonomy_max_auto_actions_per_hour
   const verify = cfg.autonomy_verify_seconds
   return {
     killSwitch:            cfg.autonomy_kill_switch === true,
-    prodPatterns:          patterns.length ? patterns : DEFAULT_PROD_NAMESPACES.split(','),
+    productionCluster:     isProductionEnvironment(clusterEnvironment),
+    prodPatterns:          patterns,
     prodLevel:             asLevel(cfg.autonomy_prod_level),
     nonProdLevel:          asLevel(cfg.autonomy_nonprod_level),
     maxAutoActionsPerHour: Number.isInteger(max) && max! >= 0 ? max! : DEFAULT_MAX_AUTO_ACTIONS_PER_HOUR,
@@ -72,11 +83,12 @@ export function isProductionNamespace(namespace: string, patterns: string[]): bo
   return patterns.some(p => globToRegExp(p).test(ns))
 }
 
-/** Node-scoped actions affect every namespace, so they are always treated as production. */
+/** Node actions have no namespace, so they follow the cluster's Environment, not the optional namespace list. */
 const CLUSTER_SCOPED = new Set(['cordon_node', 'uncordon_node'])
 
 export function isProductionTarget(action: string, namespace: string, policy: AutonomyPolicy): boolean {
-  return CLUSTER_SCOPED.has(action) || isProductionNamespace(namespace, policy.prodPatterns)
+  if (policy.productionCluster) return true
+  return !CLUSTER_SCOPED.has(action) && isProductionNamespace(namespace, policy.prodPatterns)
 }
 
 export function autonomyLevelFor(action: string, namespace: string, policy: AutonomyPolicy): AutonomyLevel {
@@ -102,7 +114,7 @@ export function checkAutoExecution(action: string, namespace: string, policy: Au
   if (policy.killSwitch) return { ok: false, reason: 'Autonomy kill switch is on; automatic actions are stopped.' }
   const level = autonomyLevelFor(action, namespace, policy)
   if (level !== 'auto-safe') {
-    return { ok: false, reason: `Autonomy level for ${envLabel(action, namespace, policy)} namespace "${namespace}" is "${level}"; automatic changes are not allowed.` }
+    return { ok: false, reason: `Autonomy level for ${envLabel(action, namespace, policy)} (namespace "${namespace}") is "${level}"; automatic changes are not allowed.` }
   }
   const gate = gateFor(action, namespace, policy)
   if (gate !== 'auto') {
@@ -125,10 +137,10 @@ export function checkHumanApproval(
     }
     const level = autonomyLevelFor(step.action, step.namespace, policy)
     if (level === 'notify') {
-      return { ok: false, reason: `Autonomy level for ${envLabel(step.action, step.namespace, policy)} namespace "${step.namespace}" is "notify": run the manual steps yourself, or ask an admin to raise the level to "approve".` }
+      return { ok: false, reason: `Autonomy level for ${envLabel(step.action, step.namespace, policy)} (namespace "${step.namespace}") is "notify": run the manual steps yourself, or ask an admin to raise the level to "approve".` }
     }
     if (isProductionTarget(step.action, step.namespace, policy) && role !== 'admin') {
-      return { ok: false, reason: `Production fixes ("${step.namespace}") require admin approval.` }
+      return { ok: false, reason: `Production fixes (namespace "${step.namespace}") require admin approval.` }
     }
   }
   return { ok: true }

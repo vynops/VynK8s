@@ -372,7 +372,7 @@ export async function GET(req?: Request) {
       const healKey = `${podNs}/${depRef.name}`
       if (!healLive) { autoHealSkipped.push(healKey); continue }
       if (recentHeals(healKey) >= HEAL_MAX_PER_24H) { healExhausted.push(healKey); continue }
-      const gate = allowAutoAction('restart_deployment', podNs)
+      const gate = await allowAutoAction('restart_deployment', podNs)
       if (!gate.ok) { autoHealSkipped.push(healKey); continue }
 
       try {

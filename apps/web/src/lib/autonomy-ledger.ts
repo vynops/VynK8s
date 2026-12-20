@@ -1,7 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { readConfig } from '@/app/api/settings/config/shared'
-import { checkAutoBudget, checkAutoExecution, getAutonomyPolicy, type Decision } from '@/lib/autonomy-policy'
+import { checkAutoBudget, checkAutoExecution, getAutonomyPolicy, type AutonomyPolicy, type Decision } from '@/lib/autonomy-policy'
+import { resolveClusterTarget } from '@/lib/cluster'
 
 /** Every automatic (no-human) cluster change, from any engine, is recorded here so one hourly budget covers them all. */
 const LEDGER = () => join(process.cwd(), 'data', 'autonomy.ledger.jsonl')
@@ -23,9 +24,14 @@ export function recordAutoAction(entry: { source: string; action: string; namesp
   } catch { /* the budget fails open only for logging errors; policy checks still apply */ }
 }
 
-/** Policy + budget gate for an automatic action. */
-export function allowAutoAction(action: string, namespace: string): Decision {
-  const policy = getAutonomyPolicy(readConfig())
+/** Autonomy policy for the cluster this request targets. */
+export async function loadAutonomyPolicy(): Promise<AutonomyPolicy> {
+  return getAutonomyPolicy(readConfig(), (await resolveClusterTarget()).environment)
+}
+
+/** Policy + budget gate for an automatic action on the targeted cluster. */
+export async function allowAutoAction(action: string, namespace: string): Promise<Decision> {
+  const policy = await loadAutonomyPolicy()
   const decision = checkAutoExecution(action, namespace, policy)
   if (!decision.ok) return decision
   return checkAutoBudget(recentAutoActionTimes(), policy)

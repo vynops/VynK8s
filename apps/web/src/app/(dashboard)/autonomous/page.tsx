@@ -125,6 +125,7 @@ interface RemediationPlan {
   status: 'pending' | 'approved' | 'dismissed' | 'executing' | 'done' | 'failed'
   executedAt?: string; approvedBy?: string; results?: { step: string; ok: boolean; output: string }[]; namespace: string
   evidence?: string[]; impact?: string; environment?: 'production' | 'non-production'; autoDecision?: string
+  cluster?: { name: string; environment: string }
   verification?: { status: 'verifying' | 'healthy' | 'degraded' | 'rolled_back' | 'skipped'; checkedAt: string; detail: string }
   feedback?: { helpful: boolean; note?: string; by: string; at: string }
 }
@@ -347,6 +348,7 @@ function AiPlansSection() {
                       <span className={cn('px-1.5 py-0.5 rounded text-2xs font-bold uppercase border', SEV_COLOR[plan.severity] ?? SEV_COLOR.low)}>{plan.severity}</span>
                       <span className={cn('px-1.5 py-0.5 rounded text-2xs font-medium border', PLAN_STATUS_COLOR[plan.status] ?? '')}>{PLAN_STATUS_LABEL[plan.status]}</span>
                       {plan.approvedBy === 'system' && <span className="px-1.5 py-0.5 rounded text-2xs bg-purple-500/10 text-purple-400 border border-purple-500/30">[auto]</span>}
+                      {plan.cluster && <span title={`Cluster environment: ${plan.cluster.environment}`} className="px-1.5 py-0.5 rounded text-2xs bg-surface-800 text-surface-300 border border-surface-700">{plan.cluster.name}</span>}
                       {plan.environment === 'production' && <span className="px-1.5 py-0.5 rounded text-2xs font-bold bg-red-500/10 text-red-400 border border-red-500/30">PROD</span>}
                       {plan.verification && (
                         <span title={plan.verification.detail} className={cn('px-1.5 py-0.5 rounded text-2xs border', VERIFY_COLOR[plan.verification.status])}>

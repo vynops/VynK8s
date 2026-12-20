@@ -429,7 +429,7 @@ async function runLoop(req: Request) {
     }
 
     // Live execution: the autonomy policy (level, kill switch, safe-action catalogue, hourly budget) has the final say.
-    const autoGate = allowAutoAction(action, namespace)
+    const autoGate = await allowAutoAction(action, namespace)
     if (!autoGate.ok) {
       if (Date.now() - (dryRunSeen.get(`blocked:${cooldownKey}`) ?? 0) < COOLDOWN_MS) continue
       dryRunSeen.set(`blocked:${cooldownKey}`, Date.now())
@@ -548,7 +548,7 @@ async function runLoop(req: Request) {
           entry.error  = `Daily limit of ${STUCK_TERMINATING_MAX_PER_24H} stuck-pod cleanups reached; manual investigation needed.`
           appendLog(entry); actions.push(entry); continue
         }
-        const stuckGate = allowAutoAction(STUCK_TERMINATING_ACTION, namespace)
+        const stuckGate = await allowAutoAction(STUCK_TERMINATING_ACTION, namespace)
         if (!stuckGate.ok) {
           if (Date.now() - (dryRunSeen.get(`blocked:${targetKey}`) ?? 0) < STUCK_TERMINATING_COOLDOWN_MS) continue
           dryRunSeen.set(`blocked:${targetKey}`, Date.now())

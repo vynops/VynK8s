@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { assertOperator } from '@/lib/rbac'
-import { resolveK8sUrl } from '@/lib/cluster'
+import { clusterTargetFor, resolveK8sUrl } from '@/lib/cluster'
 import { checkNamespaceMutation, checkReplicaScale } from '@/lib/k8s-write-policy'
 import { readConfig, appendAuditLog } from '@/app/api/settings/config/shared'
 import { checkHumanApproval, getAutonomyPolicy } from '@/lib/autonomy-policy'
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
     if (!policy.ok) return NextResponse.json({ error: policy.error }, { status: policy.status })
   }
 
-  const approval = checkHumanApproval([{ action, namespace }], role, getAutonomyPolicy(readConfig()))
+  const approval = checkHumanApproval([{ action, namespace }], role, getAutonomyPolicy(readConfig(), clusterTargetFor(K8S).environment))
   if (!approval.ok) return NextResponse.json({ error: approval.reason }, { status: 403 })
 
   let endpoint = ''

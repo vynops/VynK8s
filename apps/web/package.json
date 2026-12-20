@@ -12,6 +12,7 @@
     "lint": "next lint",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
+    "test:ai-eval": "node scripts/run-ai-evaluation.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },

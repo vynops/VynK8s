@@ -105,10 +105,9 @@ Built on **Next.js 15 App Router** with a real-time custom WebSocket server, Vyn
 - **Powered by Groq** — Sub-second responses with llama-4-scout-17b (30K TPM free tier)
 
 ### ⚡ Autonomous Operations
-- **Auto-heal crash loops** — Detects pods with 20+ restarts, triggers rolling restart with 30-min cooldown
-- **Remediation plans** — AI-generated plans with per-step approval gates
-- **Audit trail** — Every autonomous action logged to `data/autonomous.plans.jsonl`
-- **Configurable policies** — Enable/disable per action type; dry-run mode available
+- **VynK8s Remediation Agent** — Monitors for issues, uses cluster evidence to propose fixes, and sends alerts with steps your team can run
+- **Guarded execution** — Start with notifications only, require approval, or let VynK8s run eligible non-production fixes within policy
+- **Audit trail** — Review remediation plans and their execution status in Autonomous Ops
 
 ### ☁️ Cloud & FinOps
 - **Real cost model** — CPU, memory, storage costs derived from K8s resource requests (not estimated)
@@ -483,21 +482,15 @@ Switch models via `GROQ_MODEL` in `.env.local` or by upgrading to Groq Dev Tier 
 
 ## Autonomous Operations
 
-VynK8s can take automated remediation actions when issues are detected.
+The **VynK8s Remediation Agent** is VynK8s's built-in agentic workflow for Kubernetes remediation. Unlike the conversational **AI Copilot**, it runs in the background. When it detects a supported issue, it uses available cluster evidence to explain the problem and recommend a fix. Alerts can include the likely cause, impact, and exact steps your team can run. The AI model is configurable; VynK8s, not the model, decides what may execute.
 
-**Currently automated:**
-- **CrashLoop auto-restart** — pods with 20+ restarts trigger a rolling restart of the parent Deployment, with a 30-minute cooldown per deployment and a `vynk8s.io/last-auto-heal` annotation to prevent re-firing
+In **Autonomous Ops > Autonomy Guardrails**, admins can choose an autonomy level for production and non-production:
 
-**Approval-gated plans** (AI generates, human approves each step):
-- Right-sizing resource limits
-- Scaling deployments up/down
-- Rolling back failed deployments
+- `notify` (default): VynK8s alerts and suggests steps; your team runs any fixes.
+- `approve`: An authorized operator or admin can review a plan and select **Approve & Execute**.
+- `auto-safe`: VynK8s can run eligible fixes automatically in non-production, subject to the action allowlist, rate limits, and emergency stop.
 
-**Audit trail:**
-Every autonomous action is appended to `data/autonomous.plans.jsonl` and displayed in **Autonomous Ops** page with full step-by-step history.
-
-**Enable/disable per action type:**
-Settings → Autonomous Ops → toggle individual action types on/off.
+Production is determined by the cluster's **Environment** in **Settings > Clusters**. Missing or unrecognized environments are treated as production. Production fixes run by the agent always require admin approval.
 
 ---
 

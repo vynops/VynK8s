@@ -102,7 +102,7 @@ Built on **Next.js 15 App Router** with a real-time custom WebSocket server, Vyn
 - **Runbook generation** — Produces step-by-step remediation with kubectl commands
 - **kubectl command builder** — Describe what you want, get the command
 - **Conversation history** — Full chat history with token usage tracking
-- **Powered by Groq** — Sub-second responses with llama-4-scout-17b (30K TPM free tier)
+- **Configurable AI provider and model** — Choose Groq, OpenAI, Google Gemini, Anthropic Claude, or a custom OpenAI-compatible endpoint. Groq was used for most testing but is not required.
 
 ### ⚡ Autonomous Operations
 - **VynK8s Remediation Agent** — Monitors for issues, uses cluster evidence to propose fixes, and sends alerts with steps your team can run
@@ -162,13 +162,13 @@ Built on **Next.js 15 App Router** with a real-time custom WebSocket server, Vyn
 │  server.mjs (custom Node.js — adds WebSocket for pod exec)      │
 │                                                                 │
 │  /api/k8s/*      → kubectl proxy → Kubernetes API               │
-│  /api/ai/*       → Groq (llama-4-scout)                         │
+│  /api/ai/*       → Configured AI provider                       │
 │  /api/incidents  → Prometheus ALERTS query                      │
 │  /api/cloud/*    → K8s + Prometheus resource/cost queries       │
 │  /api/settings/* → data/*.json (disk-backed store)              │
 └──────┬──────────────┬───────────────┬────────────────┬──────────┘
        │              │               │                │
-  kubectl proxy   Prometheus       Groq API        data/*.json
+  kubectl proxy   Prometheus       AI provider     data/*.json
   (K8s API)      /Alertmanager    (AI models)     (clusters, users,
                  /Loki/Jaeger                      incidents, oncall)
                  /Grafana
@@ -191,12 +191,12 @@ Built on **Next.js 15 App Router** with a real-time custom WebSocket server, Vyn
 | kubectl | any | Configured and pointing at your cluster |
 | Kubernetes | 1.24+ | k3s, k3d, EKS, GKE, AKS, OKE all tested |
 | Prometheus | 2.x+ | Required for metrics, alerts, cost data |
-| Groq API key | — | Free tier at [console.groq.com](https://console.groq.com) |
 
 **Optional integrations** (app works without them, features degrade gracefully):
 
 | Service | Feature unlocked |
 |---------|-----------------|
+| Configured AI provider | AI Copilot and AI-generated remediation plans |
 | Loki | Log streaming and search |
 | Jaeger | Distributed tracing |
 | Grafana | Embedded dashboards |
@@ -374,8 +374,8 @@ All configuration lives in `apps/web/.env.local`. Copy from `.env.local.example`
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `GROQ_API_KEY` | ✅ | — | Groq API key. Free at [console.groq.com](https://console.groq.com) — supports llama-4-scout (30K TPM free) |
-| `GROQ_MODEL` | ❌ | `meta-llama/llama-4-scout-17b-16e-instruct` | Model for AI Copilot. See [Groq models](https://console.groq.com/docs/models) |
+| `GROQ_API_KEY` | ❌ | — | Fallback API key for Groq. Not required when another provider is configured. |
+| `GROQ_MODEL` | ❌ | `meta-llama/llama-4-scout-17b-16e-instruct` | Fallback Groq model. See [Groq models](https://console.groq.com/docs/models) |
 
 ### Kubernetes & Observability
 
@@ -459,7 +459,7 @@ Each API request carries cluster-specific headers (`x-k8s-url`, `x-prom-url`, `x
 
 ## AI Copilot
 
-The AI Copilot provides a conversational interface to your cluster powered by **Groq** (llama-4-scout-17b, 30K tokens/min on free tier).
+The AI Copilot provides a conversational interface to your cluster. Groq was used for most testing, but you can choose Groq, OpenAI, Google Gemini, Anthropic Claude, or a custom OpenAI-compatible endpoint. Model availability and capabilities depend on the provider and endpoint.
 
 **What it can do:**
 - Answer questions about your cluster state in plain English
@@ -470,13 +470,7 @@ The AI Copilot provides a conversational interface to your cluster powered by **
 - Scale deployments
 - Trigger autonomous remediation workflows
 
-**Model strategy:**
-| Model | Use case | Limit |
-|-------|----------|-------|
-| `llama-4-scout-17b-16e-instruct` | Primary — fast, large context (16K) | 30K TPM free |
-| `llama-3.3-70b-versatile` | Deep RCA and complex analysis | 6K TPM free |
-
-Switch models via `GROQ_MODEL` in `.env.local` or by upgrading to Groq Dev Tier for higher limits.
+In **Settings → AI Provider**, choose your provider, enter the model ID and API key (if required), and save. For a custom endpoint, also enter its base URL. Saved settings apply to the next request without a restart.
 
 ---
 
@@ -538,7 +532,7 @@ VynK8s sends notifications automatically when critical events occur. Notificatio
 
 ### Data security
 - `apps/web/data/` is ignored by default, with selected bootstrap/example files explicitly allowlisted in `.gitignore`; verify their contents are synthetic and non-sensitive before committing
-- `config.runtime.json` (Slack webhook, Groq key, SMTP password) is gitignored
+- `config.runtime.json` (Slack webhook, AI provider key, SMTP password) is gitignored
 - `.env.local` is gitignored
 
 ### Network security
@@ -548,7 +542,7 @@ VynK8s sends notifications automatically when critical events occur. Notificatio
 - The custom server (`npm run dev` / `npm start`) records the connection's socket IP for audit events, including direct local access (`127.0.0.1` or `::1`). By default, loopback peers (`127.0.0.1,::1`, i.e. a local nginx) are trusted to supply `X-Real-IP`, so configure the proxy to overwrite it (`proxy_set_header X-Real-IP $remote_addr;`). For a remote proxy, set `VYNK8S_TRUSTED_PROXIES` to its comma-separated exact connection IP addresses (this replaces the default). Only trusted proxy peers can supply this header; other clients' headers are overwritten with their socket IP. Restart the custom server after changing this setting. Keep the app port inaccessible directly in production; older entries cannot be backfilled, and background-generated entries have no request IP. `dev:next` bypasses this custom-server capture.
 
 ### Content Security
-- No outbound calls except: Groq API, Slack webhook, PagerDuty Events API (all configurable)
+- AI requests go to the configured provider endpoint. Slack and Teams webhooks are also configurable.
 - No telemetry, no usage tracking, no phone-home
 
 ---
@@ -684,7 +678,7 @@ Every API request can be routed to a specific cluster by including these headers
 | State management | Zustand | 5 |
 | Data fetching | TanStack Query | 5 |
 | Auth | NextAuth / @auth/core | v5 |
-| AI SDK | Groq via ai SDK | 4.x |
+| AI SDK | AI SDK with configurable provider | 4.x |
 | Charts | Recharts | 2.x |
 | Graph / topology | Cytoscape.js | 3.x |
 | Flow diagrams | React Flow | 11 |

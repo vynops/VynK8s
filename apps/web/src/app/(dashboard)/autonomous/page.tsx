@@ -844,7 +844,7 @@ export default function AutonomousPage() {
                     <thead className="bg-surface-800 border-t border-surface-700">
                       <tr>
                         {['Time', 'Insight', 'Action', 'Target', 'Confidence', 'Result', 'Outcome'].map(h => (
-                          <th key={h} className="px-4 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider">{h}</th>
+                          <th key={h} className="px-4 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider whitespace-nowrap">{h}</th>
                         ))}
                       </tr>
                     </thead>
@@ -860,13 +860,13 @@ export default function AutonomousPage() {
                           </td>
                           <td className="px-4 py-2.5 font-mono text-surface-300">{a.namespace}/{a.target}</td>
                           <td className="px-4 py-2.5 text-surface-300">{a.confidence}%</td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-2.5 whitespace-nowrap">
                             <span className={cn('text-2xs px-2 py-0.5 rounded-full border', RESULT_STYLES[a.result] ?? RESULT_STYLES.failed)}>
                               {RESULT_LABEL[a.result] ?? a.result}
                             </span>
                             {a.error && <span className="ml-1 text-red-400 text-2xs" title={a.error}>⚠</span>}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-2.5 whitespace-nowrap">
                             {a.outcome ? (
                               <span className={cn('text-2xs px-2 py-0.5 rounded-full border', OUTCOME_STYLES[a.outcome] ?? OUTCOME_STYLES.unknown)}
                                 title={a.outcomeCheckedAt ? `Checked: ${new Date(a.outcomeCheckedAt).toLocaleString()}` : undefined}>

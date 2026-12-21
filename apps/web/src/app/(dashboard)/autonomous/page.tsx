@@ -572,7 +572,7 @@ export default function AutonomousPage() {
   }
 
   return (
-    <div className="p-3 sm:p-6 max-w-4xl mx-auto space-y-6">
+    <div className="p-3 sm:p-6 max-w-5xl mx-auto space-y-6">
 
       {/* Page title */}
       <div className="flex items-center justify-between">
@@ -844,29 +844,29 @@ export default function AutonomousPage() {
                     <thead className="bg-surface-800 border-t border-surface-700">
                       <tr>
                         {['Time', 'Insight', 'Action', 'Target', 'Confidence', 'Result', 'Outcome'].map(h => (
-                          <th key={h} className="px-4 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider whitespace-nowrap">{h}</th>
+                          <th key={h} className="px-3 py-2.5 text-left text-2xs font-semibold text-surface-500 uppercase tracking-wider whitespace-nowrap">{h}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-surface-800">
                       {history.map((a, i) => (
                         <tr key={i} className="hover:bg-surface-800/30 transition-colors">
-                          <td className="px-4 py-2.5 font-mono text-surface-400 whitespace-nowrap">
-                            {new Date(a.ts).toLocaleString()}
+                          <td className="px-3 py-2.5 font-mono text-surface-400 whitespace-nowrap" title={new Date(a.ts).toLocaleString()}>
+                            {new Date(a.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                           </td>
-                          <td className="px-4 py-2.5 text-surface-300 max-w-[180px] truncate" title={a.insight}>{a.insight}</td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-3 py-2.5 text-surface-300" title={a.insight}><div className="max-w-[160px] truncate">{a.insight}</div></td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
                             <span className="font-mono text-2xs bg-brand-500/10 text-brand-400 px-1.5 py-0.5 rounded">{a.action}</span>
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-surface-300">{a.namespace}/{a.target}</td>
-                          <td className="px-4 py-2.5 text-surface-300">{a.confidence}%</td>
-                          <td className="px-4 py-2.5 whitespace-nowrap">
+                          <td className="px-3 py-2.5 font-mono text-surface-300" title={`${a.namespace}/${a.target}`}><div className="max-w-[160px] truncate">{a.namespace}/{a.target}</div></td>
+                          <td className="px-3 py-2.5 text-surface-300 whitespace-nowrap">{a.confidence}%</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
                             <span className={cn('text-2xs px-2 py-0.5 rounded-full border', RESULT_STYLES[a.result] ?? RESULT_STYLES.failed)}>
                               {RESULT_LABEL[a.result] ?? a.result}
                             </span>
                             {a.error && <span className="ml-1 text-red-400 text-2xs" title={a.error}>⚠</span>}
                           </td>
-                          <td className="px-4 py-2.5 whitespace-nowrap">
+                          <td className="px-3 py-2.5 whitespace-nowrap">
                             {a.outcome ? (
                               <span className={cn('text-2xs px-2 py-0.5 rounded-full border', OUTCOME_STYLES[a.outcome] ?? OUTCOME_STYLES.unknown)}
                                 title={a.outcomeCheckedAt ? `Checked: ${new Date(a.outcomeCheckedAt).toLocaleString()}` : undefined}>
